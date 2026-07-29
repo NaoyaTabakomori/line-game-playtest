@@ -4,7 +4,7 @@
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<meta name="color-scheme" content="dark">
-	<title>ラインゲーム Phase 1 プレイテスト</title>
+	<title>ラインゲーム Phase 2 プレイテスト</title>
 	<style>
 		:root {
 			font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -49,12 +49,27 @@
 </head>
 <body>
 	<main>
-		<h1>ラインゲーム Phase 1 プレイテスト</h1>
+		<h1>ラインゲーム Phase 2 プレイテスト</h1>
 		<p>
-			モンスターを並べ替え、魔力球の流れを改善するライン構築ゲームの
-			初期プロトタイプです。
+			モンスターで生産ラインを作り、敵の攻撃に対応しながら
+			DPSを維持するライン構築ゲームの戦闘プロトタイプです。
 		</p>
 		<p><a class="play" href="./game/">ゲームを開始する</a></p>
+
+		<section class="card">
+			<h2>プレイの流れ</h2>
+			<ol>
+				<li>初期配置を確認し、必要ならモンスターを並べ替える</li>
+				<li>「戦闘開始」を押す</li>
+				<li>攻撃予告を見て、そのまま受けるか再配置するか選ぶ</li>
+				<li>敵を倒すか工房が壊れるまで戦う</li>
+				<li>結果を確認し、同じ配置または別の守り方で再挑戦する</li>
+			</ol>
+			<p class="note">
+				赤は次の被弾対象、緑は防御候補です。
+				気絶しない被弾を受け入れてDPSを維持する選択もできます。
+			</p>
+		</section>
 
 		<section class="card">
 			<h2>対応環境</h2>
@@ -69,11 +84,9 @@
 			<h2>基本操作</h2>
 			<ul>
 				<li>マウスドラッグ：モンスターの移動・入れ替え</li>
-				<li><kbd>Enter</kbd>：配置探索を開始</li>
-				<li><kbd>E</kbd>：現在の配置を60秒分、即時評価</li>
-				<li><kbd>R</kbd>：評価前の探索状態へ戻る</li>
-				<li><kbd>H</kbd>：段階式ヒントを表示</li>
-				<li><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd>：納品依頼を切り替える</li>
+				<li><kbd>Enter</kbd>：戦闘開始・一時停止・再開・再挑戦</li>
+				<li><kbd>R</kbd>：同じ配置で再挑戦</li>
+				<li><kbd>I</kbd>：初期配置へ戻す</li>
 				<li><kbd>P</kbd>：一時停止・再開</li>
 			</ul>
 		</section>
