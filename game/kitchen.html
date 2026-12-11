@@ -34,7 +34,7 @@ const rounds = [
 const CUTTER_MS = 3800;
 let phase = 0, running = false, served = 0, deadline = 0;
 let pending = [...rounds[0]];
-let board = null, cuts = 0, cutter = 0, nextCut = 0, stock = [];
+let board = null, cuts = 0, cutter = 0, nextCut = 0, cutterOutput = null;
 let selected = null, dragging = false, message = '';
 let touchGesture = null;
 
@@ -45,7 +45,7 @@ function begin(phaseIndex) {
   pending = [...rounds[phase]];
   board = selected = null;
   cuts = cutter = 0;
-  stock = [];
+  cutterOutput = null;
   deadline = performance.now() + 45000;
   nextCut = performance.now() + CUTTER_MS;
   message = phase ? 'カッターは真上の箱から材料を取ります。' : '食材をまな板へ。3回切ったら納品口へ。';
@@ -59,9 +59,9 @@ function action(label, name, type = '', value = '', extra = '') {
 function renderHud(now) {
   document.querySelector('#score').textContent = `${running ? Math.ceil(Math.max(0, deadline-now)/1000) : '–'}秒　${served}/${rounds[phase].length}`;
   const progress = document.querySelector('#cutter-progress');
-  if (progress) progress.value = Math.max(0, Math.min(CUTTER_MS, CUTTER_MS - (nextCut - now)));
+  if (progress) progress.value = cutterOutput ? CUTTER_MS : Math.max(0, Math.min(CUTTER_MS, CUTTER_MS - (nextCut - now)));
   const status = document.querySelector('#cutter-status');
-  if (status) status.textContent = !running ? '停止中' : stock.length >= 2 && now >= nextCut ? '棚が満杯' : '加工中';
+  if (status) status.textContent = !running ? '停止中' : cutterOutput ? '取り出し待ち' : '加工中';
 }
 
 function render() {
@@ -75,16 +75,22 @@ function render() {
     const food = i ? 'lettuce' : 'tomato';
     const equipment = phase && i === cutter
       ? action('⠿ カッターを移動', 'select', 'machine', i, 'machine') + `<small>↑ ${icons[food]} 入力</small><progress id="cutter-progress" max="${CUTTER_MS}" aria-label="自動カット進捗"></progress><small id="cutter-status"></small>`
+        + (cutterOutput ? action(icons[cutterOutput] + ' ✓', 'select', 'output', cutterOutput, 'item') : '')
       : '<small>設備スペース</small>' + (phase ? action('ここに置く', 'place') : '');
     return `<div class="tile ${selected?.type === 'machine' && i !== cutter ? 'target' : ''}" data-target="bay" data-index="${i}">${equipment}</div>`;
   };
   grid.innerHTML = source('tomato') + source('lettuce')
     + `<div class="tile ${selected?.type === 'raw' ? 'target' : ''}" data-target="board"><small>まな板</small>${mat}${!board && selected?.type === 'raw' ? action('食材を置く', 'place') : ''}</div>`
     + bay(0) + bay(1)
-    + `<div class="tile ${['stock','board'].includes(selected?.type) ? 'target' : ''}" data-target="serve"><small>納品口</small>${action('納品', 'place')}${phase ? '<small>仕込み待ち ' + stock.length + '/2</small>' + stock.map((food, i) => action(icons[food] + ' ✓', 'select', 'stock', i)).join(' ') : ''}</div>`;
+    + `<div class="tile ${['output','board'].includes(selected?.type) ? 'target' : ''}" data-target="serve"><small>納品口</small>${action('納品', 'place')}</div>`;
   document.querySelector('#message').textContent = message;
   renderHud(performance.now());
   start.textContent = running ? 'やり直す' : phase === 0 && served === rounds[0].length ? 'カッターを解放して次へ' : served ? 'もう一度' : '営業開始';
+}
+
+function takeCutterOutput() {
+  cutterOutput = null;
+  nextCut = performance.now() + CUTTER_MS;
 }
 
 function place(item, target, index) {
@@ -93,25 +99,29 @@ function place(item, target, index) {
     board = item.value;
     cuts = 0;
   } else if (item.type === 'machine' && target === 'bay' && (index === 0 || index === 1)) {
+    if (index === cutter) return;
+    const discarded = cutterOutput;
     cutter = index;
-    nextCut = performance.now() + CUTTER_MS;
-    message = `${names[index ? 'lettuce' : 'tomato']}に切り替えました。`;
-  } else if (target === 'trash' && item.type === 'stock' && stock[item.value]) {
-    const [food] = stock.splice(Number(item.value), 1);
-    message = `仕込み済みの${names[food]}を1個廃棄しました。`;
+    takeCutterOutput();
+    message = `${discarded ? names[discarded] + 'を廃棄。' : ''}${names[index ? 'lettuce' : 'tomato']}に切り替えました。`;
+  } else if (target === 'trash' && item.type === 'output' && cutterOutput === item.value) {
+    message = `カッターの${names[cutterOutput]}を廃棄しました。`;
+    takeCutterOutput();
   } else if (target === 'trash' && item.type === 'board' && board && cuts >= 3) {
     message = `${names[board]}を1個廃棄しました。`;
     board = null;
     cuts = 0;
-  } else if (target === 'serve' && ['stock','board'].includes(item.type)) {
-    const food = item.type === 'stock' ? stock[item.value] : cuts >= 3 ? board : null;
+  } else if (target === 'serve' && ['output','board'].includes(item.type)) {
+    const food = item.type === 'output'
+      ? cutterOutput === item.value ? cutterOutput : null
+      : cuts >= 3 ? board : null;
     if (!food) return;
     const orderIndex = pending.slice(0, 3).indexOf(food);
     if (orderIndex < 0) {
       message = `表示中に${names[food]}の注文がありません。`;
     } else {
       pending.splice(orderIndex, 1);
-      if (item.type === 'stock') stock.splice(item.value, 1);
+      if (item.type === 'output') takeCutterOutput();
       else board = null;
       served++;
       message = '納品！';
@@ -235,12 +245,9 @@ setInterval(() => {
     running = false;
     message = '時間切れ。もう一度試せます。';
     render();
-  } else if (phase && now >= nextCut && stock.length < 2) {
-    nextCut = now + CUTTER_MS;
-    stock.push(cutter ? 'lettuce' : 'tomato');
-    // Appending keeps a selected stock item's index stable.
-    if (!selected && !dragging) render();
-    else renderHud(now);
+  } else if (phase && now >= nextCut && !cutterOutput && !dragging) {
+    cutterOutput = cutter ? 'lettuce' : 'tomato';
+    render();
   } else renderHud(now);
 }, 100);
 message = 'まずは手動で、野菜の仕込みと納品を3件。';
