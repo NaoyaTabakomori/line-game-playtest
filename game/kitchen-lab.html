@@ -71,6 +71,7 @@ const recipes = {
   cheeseSandwich: ['bread', 'cheese']
 };
 const needsCut = new Set(['tomato', 'lettuce', 'bread', 'ham']);
+const sandwichIngredients = new Set(Object.values(recipes).flat());
 const rounds = [
   ['tomato', 'lettuce', 'tomato'],
   ['tomato', 'tomato', 'lettuce', 'lettuce', 'lettuce', 'tomato'],
@@ -152,7 +153,7 @@ function renderHud(now) {
   const status = document.querySelector('#cutter-status');
   if (status) status.textContent = !running ? '停止中'
     : beltArrival !== null ? '→ 搬送中'
-    : cutterOutput ? belt && (phase !== 2 || cutterOutput === 'lettuce') ? phase === 2 ? '皿待ち' : '注文待ち' : '取り出し待ち'
+    : cutterOutput ? belt ? phase === 2 ? '皿待ち' : '注文待ち' : '取り出し待ち'
     : '加工中';
 }
 
@@ -272,15 +273,16 @@ function place(item, target, index, automatic = false) {
       return;
     }
     if (!food) return;
-    if (plate.includes(food) || !Object.values(recipes).some((recipe) =>
-      recipe.includes(food) && plate.every((existing) => recipe.includes(existing)))) {
+    if (plate.includes(food) || !sandwichIngredients.has(food)) {
       message = 'その具材は今の皿にのせられません。';
     } else {
       plate.push(food);
       consumeIngredient(item);
       const recipe = finishedRecipe(plate);
       message = recipe ? deliveryConnected ? visibleOrderIndex(recipe) >= 0 ? '完成！コンベアで納品します。' : '完成。表示中に一致する注文がないため待機。'
-        : '完成！皿を納品口へ。' : automatic ? 'レタスを皿へ搬送。' : '';
+        : '完成！皿を納品口へ。' : automatic ? `${names[food]}を皿へ搬送。`
+        : Object.values(recipes).some((ingredients) => plate.every((ingredient) => ingredients.includes(ingredient)))
+          ? '' : 'レシピにない組み合わせです。皿を空にしてやり直せます。';
     }
   } else if (phase === 2 && target === 'trash' && item.type === 'plate') {
     if (!plates[item.value] || !finishedRecipe(plates[item.value])) return;
@@ -343,7 +345,7 @@ function activate(target) {
   } else if (button?.dataset.action === 'belt' && phase && cutter === 1) {
     belt = !belt;
     beltArrival = null;
-    message = belt ? phase === 2 ? 'コンベア接続。ハムレタスの注文があれば、空の皿にもレタスを送ります。'
+    message = belt ? phase === 2 ? 'コンベア接続。皿に合うカット済み食材を送ります。'
       : 'コンベア接続。表示中のレタス注文を自動で納品します。' : 'コンベアを外しました。';
     render();
   } else if (button?.dataset.action === 'delivery-belt' && mode === 'auto') {
@@ -466,8 +468,8 @@ setInterval(() => {
   } else if (belt && cutterOutput && !dragging) {
     const plate = plates[beltPlate];
     const canTransfer = phase === 2
-      ? cutterOutput === 'lettuce' && !plate.includes('lettuce')
-        && plate.every((food) => recipes.hamSandwich.includes(food)) && visibleOrderIndex('hamSandwich') >= 0
+      ? !plate.includes(cutterOutput) && Object.values(recipes).some((ingredients) =>
+        ingredients.includes(cutterOutput) && plate.every((food) => ingredients.includes(food)))
       : visibleOrderIndex(cutterOutput) >= 0;
     if (!canTransfer) {
       beltArrival = null;
