@@ -11,6 +11,7 @@
 html,body{overscroll-behavior-y:none}
 button[draggable=true]{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .drag-ghost{position:fixed;top:0;left:0;z-index:2;pointer-events:none;background:#fff0ca;color:#25251d;border-radius:7px;padding:7px;opacity:.9}
+.belt{background:#a4dcc7}
 </style>
 <main>
 <header><h1>3×2 キッチン</h1><span id="score"></span></header>
@@ -32,9 +33,11 @@ const rounds = [
   ['tomato', 'tomato', 'lettuce', 'lettuce', 'lettuce', 'tomato']
 ];
 const CUTTER_MS = 3800;
+const BELT_MS = 650;
 let phase = 0, running = false, served = 0, deadline = 0;
 let pending = [...rounds[0]];
 let board = null, cuts = 0, cutter = 0, nextCut = 0, cutterOutput = null;
+let belt = false, beltArrival = null;
 let selected = null, dragging = false, message = '';
 let touchGesture = null;
 
@@ -46,14 +49,17 @@ function begin(phaseIndex) {
   board = selected = null;
   cuts = cutter = 0;
   cutterOutput = null;
+  belt = false;
+  beltArrival = null;
   deadline = performance.now() + 45000;
   nextCut = performance.now() + CUTTER_MS;
-  message = phase ? 'カッターは真上の箱から材料を取ります。' : '食材をまな板へ。3回切ったら納品口へ。';
+  message = phase ? 'カッターをレタス側に移し、コンベアで納品口につなげます。' : '食材をまな板へ。3回切ったら納品口へ。';
   render();
 }
 
-function action(label, name, type = '', value = '', extra = '') {
-  return `<button class="${extra}" data-action="${name}" data-type="${type}" data-value="${value}" aria-pressed="${selected?.type === type && String(selected.value) === String(value) && !!type}" ${type ? 'draggable="true"' : ''}>${label}</button>`;
+function action(label, name, type = '', value = '', extra = '', pressed = null) {
+  const isPressed = pressed ?? (selected?.type === type && String(selected.value) === String(value) && !!type);
+  return `<button class="${extra}" data-action="${name}" data-type="${type}" data-value="${value}" aria-pressed="${isPressed}" ${type ? 'draggable="true"' : ''}>${label}</button>`;
 }
 
 function renderHud(now) {
@@ -61,7 +67,10 @@ function renderHud(now) {
   const progress = document.querySelector('#cutter-progress');
   if (progress) progress.value = cutterOutput ? CUTTER_MS : Math.max(0, Math.min(CUTTER_MS, CUTTER_MS - (nextCut - now)));
   const status = document.querySelector('#cutter-status');
-  if (status) status.textContent = !running ? '停止中' : cutterOutput ? '取り出し待ち' : '加工中';
+  if (status) status.textContent = !running ? '停止中'
+    : beltArrival !== null ? '→ 搬送中'
+    : cutterOutput ? belt ? '注文待ち' : '取り出し待ち'
+    : '加工中';
 }
 
 function render() {
@@ -76,6 +85,7 @@ function render() {
     const equipment = phase && i === cutter
       ? action('⠿ カッターを移動', 'select', 'machine', i, 'machine') + `<small>↑ ${icons[food]} 入力</small><progress id="cutter-progress" max="${CUTTER_MS}" aria-label="自動カット進捗"></progress><small id="cutter-status"></small>`
         + (cutterOutput ? action(icons[cutterOutput] + ' ✓', 'select', 'output', cutterOutput, 'item') : '')
+        + (i === 1 ? action(belt ? '→ 接続中' : '→ つなぐ', 'belt', '', '', 'belt', belt) : '')
       : '<small>設備スペース</small>' + (phase ? action('ここに置く', 'place') : '');
     return `<div class="tile ${selected?.type === 'machine' && i !== cutter ? 'target' : ''}" data-target="bay" data-index="${i}">${equipment}</div>`;
   };
@@ -90,10 +100,15 @@ function render() {
 
 function takeCutterOutput() {
   cutterOutput = null;
+  beltArrival = null;
   nextCut = performance.now() + CUTTER_MS;
 }
 
-function place(item, target, index) {
+function visibleOrderIndex(food) {
+  return pending.slice(0, 3).indexOf(food);
+}
+
+function place(item, target, index, automatic = false) {
   if (!running || !item || !target) return;
   if (item.type === 'raw' && target === 'board' && !board) {
     board = item.value;
@@ -102,6 +117,7 @@ function place(item, target, index) {
     if (index === cutter) return;
     const discarded = cutterOutput;
     cutter = index;
+    belt = false;
     takeCutterOutput();
     message = `${discarded ? names[discarded] + 'を廃棄。' : ''}${names[index ? 'lettuce' : 'tomato']}に切り替えました。`;
   } else if (target === 'trash' && item.type === 'output' && cutterOutput === item.value) {
@@ -116,7 +132,7 @@ function place(item, target, index) {
       ? cutterOutput === item.value ? cutterOutput : null
       : cuts >= 3 ? board : null;
     if (!food) return;
-    const orderIndex = pending.slice(0, 3).indexOf(food);
+    const orderIndex = visibleOrderIndex(food);
     if (orderIndex < 0) {
       message = `表示中に${names[food]}の注文がありません。`;
     } else {
@@ -124,7 +140,7 @@ function place(item, target, index) {
       if (item.type === 'output') takeCutterOutput();
       else board = null;
       served++;
-      message = '納品！';
+      message = automatic ? `${names[food]}を自動納品！` : '納品！';
       if (served === rounds[phase].length) {
         running = false;
         message = phase ? 'クリア！手作業とカッター、どちらを使うか試せました。' : 'クリア！次はカッターと並行して作業できます。';
@@ -133,7 +149,7 @@ function place(item, target, index) {
   } else {
     return;
   }
-  selected = null;
+  if (!automatic || selected?.type === 'output') selected = null;
   render();
 }
 
@@ -150,6 +166,11 @@ function activate(target) {
     render();
   } else if (button?.dataset.action === 'cut' && board && cuts < 3) {
     cuts++;
+    render();
+  } else if (button?.dataset.action === 'belt' && phase && cutter === 1) {
+    belt = !belt;
+    beltArrival = null;
+    message = belt ? 'コンベア接続。表示中のレタス注文を自動で納品します。' : 'コンベアを外しました。';
     render();
   } else if (tile) {
     place(selected, tile.dataset.target, Number(tile.dataset.index));
@@ -248,6 +269,15 @@ setInterval(() => {
   } else if (phase && now >= nextCut && !cutterOutput && !dragging) {
     cutterOutput = cutter ? 'lettuce' : 'tomato';
     render();
+  } else if (belt && cutterOutput && !dragging) {
+    if (visibleOrderIndex(cutterOutput) < 0) {
+      beltArrival = null;
+    } else if (beltArrival === null) {
+      beltArrival = now + BELT_MS;
+    } else if (now >= beltArrival) {
+      place({type:'output', value:cutterOutput}, 'serve', undefined, true);
+    }
+    renderHud(now);
   } else renderHud(now);
 }, 100);
 message = 'まずは手動で、野菜の仕込みと納品を3件。';
