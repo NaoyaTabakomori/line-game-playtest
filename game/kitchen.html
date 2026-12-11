@@ -20,23 +20,30 @@ button[draggable=true]{touch-action:none;user-select:none;-webkit-user-select:no
 <button type="button" data-target="trash" data-action="place" aria-label="ゴミ箱に廃棄">🗑️ ゴミ箱</button>
 <p id="message" role="status"></p>
 <button id="start"></button>
+<button type="button" data-action="start-sandwich">サンドイッチを試す</button>
 <p class="muted">食材・カッターの取っ手をドラッグ、または選んでから置き先をクリック。仕込み済みの食材はゴミ箱へ捨てられます。</p>
 </main>
 <script>
 const grid = document.querySelector('#grid');
 const kitchen = document.querySelector('main');
 const start = document.querySelector('#start');
-const icons = { tomato: '🍅', lettuce: '🥬' };
-const names = { tomato: 'トマト', lettuce: 'レタス' };
+const icons = { tomato: '🍅', lettuce: '🥬', bread: '🍞', ham: '🍖', cheese: '🧀' };
+const names = { tomato: 'トマト', lettuce: 'レタス', bread: 'パン', ham: 'ハム', cheese: 'チーズ', hamSandwich: 'ハムとレタス', cheeseSandwich: 'チーズ' };
+const recipes = {
+  hamSandwich: ['bread', 'ham', 'lettuce'],
+  cheeseSandwich: ['bread', 'cheese']
+};
 const rounds = [
   ['tomato', 'lettuce', 'tomato'],
-  ['tomato', 'tomato', 'lettuce', 'lettuce', 'lettuce', 'tomato']
+  ['tomato', 'tomato', 'lettuce', 'lettuce', 'lettuce', 'tomato'],
+  ['cheeseSandwich', 'cheeseSandwich', 'hamSandwich', 'hamSandwich', 'hamSandwich']
 ];
 const CUTTER_MS = 3800;
 const BELT_MS = 650;
 let phase = 0, running = false, served = 0, deadline = 0;
 let pending = [...rounds[0]];
 let board = null, cuts = 0, cutter = 0, nextCut = 0, cutterOutput = null;
+let plate = [];
 let belt = false, beltArrival = null;
 let selected = null, dragging = false, message = '';
 let touchGesture = null;
@@ -48,12 +55,15 @@ function begin(phaseIndex) {
   pending = [...rounds[phase]];
   board = selected = null;
   cuts = cutter = 0;
+  if (phase === 2) cutter = 1;
+  plate = [];
   cutterOutput = null;
   belt = false;
   beltArrival = null;
-  deadline = performance.now() + 45000;
+  deadline = performance.now() + (phase === 2 ? 60000 : 45000);
   nextCut = performance.now() + CUTTER_MS;
-  message = phase ? 'カッターをレタス側に移し、コンベアで納品口につなげます。' : '食材をまな板へ。3回切ったら納品口へ。';
+  message = phase === 2 ? '食材を皿で合わせ、完成した皿を納品口へ。レタスは切ってから。'
+    : phase ? 'カッターをレタス側に移し、コンベアで納品口につなげます。' : '食材をまな板へ。3回切ったら納品口へ。';
   render();
 }
 
@@ -69,12 +79,13 @@ function renderHud(now) {
   const status = document.querySelector('#cutter-status');
   if (status) status.textContent = !running ? '停止中'
     : beltArrival !== null ? '→ 搬送中'
-    : cutterOutput ? belt ? '注文待ち' : '取り出し待ち'
+    : cutterOutput ? belt ? phase === 2 ? '皿待ち' : '注文待ち' : '取り出し待ち'
     : '加工中';
 }
 
 function render() {
-  document.querySelector('#orders').innerHTML = '注文 ' + pending.slice(0, 3).map((food) => `<span class="ticket" aria-label="${names[food]}">${icons[food]}</span>`).join('');
+  document.querySelector('#orders').innerHTML = '注文 ' + pending.slice(0, 3).map((food) =>
+    `<span class="ticket" aria-label="${names[food]}">${recipes[food]?.map((ingredient) => icons[ingredient]).join('') ?? icons[food]}</span>`).join('');
   const source = (food) => `<div class="tile">${action(icons[food], 'select', 'raw', food, 'item')}<small>${names[food]}</small></div>`;
   const mat = board ? cuts >= 3
     ? action(icons[board] + ' ✓', 'select', 'board', board, 'item')
@@ -83,19 +94,27 @@ function render() {
   const bay = (i) => {
     const food = i ? 'lettuce' : 'tomato';
     const equipment = phase && i === cutter
-      ? action('⠿ カッターを移動', 'select', 'machine', i, 'machine') + `<small>↑ ${icons[food]} 入力</small><progress id="cutter-progress" max="${CUTTER_MS}" aria-label="自動カット進捗"></progress><small id="cutter-status"></small>`
+      ? (phase === 2 ? '<small>カッター</small>' : action('⠿ カッターを移動', 'select', 'machine', i, 'machine')) + `<small>↑ ${icons[food]} 入力</small><progress id="cutter-progress" max="${CUTTER_MS}" aria-label="自動カット進捗"></progress><small id="cutter-status"></small>`
         + (cutterOutput ? action(icons[cutterOutput] + ' ✓', 'select', 'output', cutterOutput, 'item') : '')
         + (i === 1 ? action(belt ? '→ 接続中' : '→ つなぐ', 'belt', '', '', 'belt', belt) : '')
       : '<small>設備スペース</small>' + (phase ? action('ここに置く', 'place') : '');
     return `<div class="tile ${selected?.type === 'machine' && i !== cutter ? 'target' : ''}" data-target="bay" data-index="${i}">${equipment}</div>`;
   };
-  grid.innerHTML = source('tomato') + source('lettuce')
-    + `<div class="tile ${selected?.type === 'raw' ? 'target' : ''}" data-target="board"><small>まな板</small>${mat}${!board && selected?.type === 'raw' ? action('食材を置く', 'place') : ''}</div>`
-    + bay(0) + bay(1)
-    + `<div class="tile ${['output','board'].includes(selected?.type) ? 'target' : ''}" data-target="serve"><small>納品口</small>${action('納品', 'place')}</div>`;
+  const boardTile = `<div class="tile ${selected?.type === 'raw' ? 'target' : ''}" data-target="board"><small>まな板</small>${mat}${!board && selected?.type === 'raw' ? action('食材を置く', 'place') : ''}</div>`;
+  const serveTile = `<div class="tile ${(phase === 2 ? selected?.type === 'plate' : ['output','board'].includes(selected?.type)) ? 'target' : ''}" data-target="serve"><small>納品口</small>${action('納品', 'place')}</div>`;
+  const ingredients = plate.map((food) => icons[food]).join('');
+  const recipe = finishedRecipe();
+  const plateTile = `<div class="tile ${['raw','output','board'].includes(selected?.type) ? 'target' : ''}" data-target="plate"><small>提供皿</small>${recipe
+    ? action(ingredients + ' ✓', 'select', 'plate', recipe, 'item')
+    : action(ingredients || '🍽️', 'place', '', '', 'item')}${plate.length && !recipe ? action('皿を空にする', 'clear-plate') : ''}</div>`;
+  grid.innerHTML = phase === 2
+    ? source('bread') + source('lettuce') + source('ham') + source('cheese') + bay(1) + plateTile + boardTile + '<div aria-hidden="true"></div>' + serveTile
+    : source('tomato') + source('lettuce') + boardTile + bay(0) + bay(1) + serveTile;
   document.querySelector('#message').textContent = message;
   renderHud(performance.now());
-  start.textContent = running ? 'やり直す' : phase === 0 && served === rounds[0].length ? 'カッターを解放して次へ' : served ? 'もう一度' : '営業開始';
+  start.textContent = running ? 'やり直す'
+    : served === rounds[phase].length && phase < 2 ? (phase === 0 ? 'カッターを解放して次へ' : 'サンドイッチへ')
+    : served ? 'もう一度' : '営業開始';
 }
 
 function takeCutterOutput() {
@@ -108,12 +127,29 @@ function visibleOrderIndex(food) {
   return pending.slice(0, 3).indexOf(food);
 }
 
+function finishedRecipe() {
+  return Object.keys(recipes).find((recipe) =>
+    recipes[recipe].length === plate.length && recipes[recipe].every((food) => plate.includes(food)));
+}
+
+function ingredientFrom(item) {
+  if (item.type === 'output') return cutterOutput === item.value ? cutterOutput : null;
+  if (item.type === 'board') return cuts >= 3 && board === item.value ? board : null;
+  if (item.type === 'raw' && ['bread','ham','cheese'].includes(item.value)) return item.value;
+  return null;
+}
+
+function consumeIngredient(item) {
+  if (item.type === 'output') takeCutterOutput();
+  if (item.type === 'board') board = null;
+}
+
 function place(item, target, index, automatic = false) {
   if (!running || !item || !target) return;
-  if (item.type === 'raw' && target === 'board' && !board) {
+  if (item.type === 'raw' && target === 'board' && !board && ['tomato','lettuce'].includes(item.value)) {
     board = item.value;
     cuts = 0;
-  } else if (item.type === 'machine' && target === 'bay' && (index === 0 || index === 1)) {
+  } else if (phase === 1 && item.type === 'machine' && target === 'bay' && (index === 0 || index === 1)) {
     if (index === cutter) return;
     const discarded = cutterOutput;
     cutter = index;
@@ -127,23 +163,37 @@ function place(item, target, index, automatic = false) {
     message = `${names[board]}を1個廃棄しました。`;
     board = null;
     cuts = 0;
-  } else if (target === 'serve' && ['output','board'].includes(item.type)) {
-    const food = item.type === 'output'
-      ? cutterOutput === item.value ? cutterOutput : null
-      : cuts >= 3 ? board : null;
+  } else if (phase === 2 && target === 'plate') {
+    const food = ingredientFrom(item);
+    if (!food) return;
+    if (plate.includes(food) || !Object.values(recipes).some((recipe) =>
+      recipe.includes(food) && plate.every((existing) => recipe.includes(existing)))) {
+      message = 'その具材は今の皿にのせられません。';
+    } else {
+      plate.push(food);
+      consumeIngredient(item);
+      message = finishedRecipe() ? '完成！皿を納品口へ。' : automatic ? 'レタスを皿へ搬送。' : '';
+    }
+  } else if (phase === 2 && target === 'trash' && item.type === 'plate' && finishedRecipe() === item.value) {
+    plate = [];
+    message = '皿を空にしました。';
+  } else if (target === 'serve') {
+    const food = phase === 2
+      ? item.type === 'plate' && finishedRecipe() === item.value ? item.value : null
+      : item.type !== 'raw' ? ingredientFrom(item) : null;
     if (!food) return;
     const orderIndex = visibleOrderIndex(food);
     if (orderIndex < 0) {
       message = `表示中に${names[food]}の注文がありません。`;
     } else {
       pending.splice(orderIndex, 1);
-      if (item.type === 'output') takeCutterOutput();
-      else board = null;
+      if (phase === 2) plate = [];
+      else consumeIngredient(item);
       served++;
       message = automatic ? `${names[food]}を自動納品！` : '納品！';
       if (served === rounds[phase].length) {
         running = false;
-        message = phase ? 'クリア！手作業とカッター、どちらを使うか試せました。' : 'クリア！次はカッターと並行して作業できます。';
+        message = phase === 2 ? 'サンドイッチ営業、クリア！' : phase ? 'クリア！次は皿で食材を組み合わせます。' : 'クリア！次はカッターと並行して作業できます。';
       }
     }
   } else {
@@ -156,7 +206,11 @@ function place(item, target, index, automatic = false) {
 function activate(target) {
   const button = target.closest('button');
   if (button === start) {
-    begin(phase === 0 && served === rounds[0].length ? 1 : phase);
+    begin(served === rounds[phase].length && phase < 2 ? phase + 1 : phase);
+    return;
+  }
+  if (button?.dataset.action === 'start-sandwich') {
+    if (!running || phase !== 2) begin(2);
     return;
   }
   if (!running) return;
@@ -170,7 +224,13 @@ function activate(target) {
   } else if (button?.dataset.action === 'belt' && phase && cutter === 1) {
     belt = !belt;
     beltArrival = null;
-    message = belt ? 'コンベア接続。表示中のレタス注文を自動で納品します。' : 'コンベアを外しました。';
+    message = belt ? phase === 2 ? 'コンベア接続。パンとハムの皿へレタスを送ります。'
+      : 'コンベア接続。表示中のレタス注文を自動で納品します。' : 'コンベアを外しました。';
+    render();
+  } else if (button?.dataset.action === 'clear-plate' && phase === 2) {
+    plate = [];
+    selected = null;
+    message = '皿を空にしました。';
     render();
   } else if (tile) {
     place(selected, tile.dataset.target, Number(tile.dataset.index));
@@ -270,12 +330,15 @@ setInterval(() => {
     cutterOutput = cutter ? 'lettuce' : 'tomato';
     render();
   } else if (belt && cutterOutput && !dragging) {
-    if (visibleOrderIndex(cutterOutput) < 0) {
+    const canTransfer = phase === 2
+      ? cutterOutput === 'lettuce' && plate.length === 2 && plate.includes('bread') && plate.includes('ham') && visibleOrderIndex('hamSandwich') >= 0
+      : visibleOrderIndex(cutterOutput) >= 0;
+    if (!canTransfer) {
       beltArrival = null;
     } else if (beltArrival === null) {
       beltArrival = now + BELT_MS;
     } else if (now >= beltArrival) {
-      place({type:'output', value:cutterOutput}, 'serve', undefined, true);
+      place({type:'output', value:cutterOutput}, phase === 2 ? 'plate' : 'serve', undefined, true);
     }
     renderHud(now);
   } else renderHud(now);
