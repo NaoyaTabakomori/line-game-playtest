@@ -8,6 +8,8 @@
 </style>
 <style>
 .orders .ticket:first-of-type{outline:none}.tile progress{width:90%;max-width:100px}
+button[draggable=true]{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.drag-ghost{position:fixed;top:0;left:0;z-index:2;pointer-events:none;background:#fff0ca;color:#25251d;border-radius:7px;padding:7px;opacity:.9}
 </style>
 <main>
 <header><h1>3×2 キッチン</h1><span id="score"></span></header>
@@ -33,6 +35,7 @@ let phase = 0, running = false, served = 0, deadline = 0;
 let pending = [...rounds[0]];
 let board = null, cuts = 0, cutter = 0, nextCut = 0, stock = [];
 let selected = null, dragging = false, message = '';
+let touchDrag = null, suppressClickUntil = 0;
 
 function begin(phaseIndex) {
   phase = phaseIndex;
@@ -124,6 +127,11 @@ function place(item, target, index) {
 }
 
 kitchen.addEventListener('click', (event) => {
+  if (performance.now() < suppressClickUntil && event.detail > 0) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return;
+  }
   if (!running) return;
   const button = event.target.closest('button');
   const tile = event.target.closest('[data-target]');
@@ -136,10 +144,57 @@ kitchen.addEventListener('click', (event) => {
   } else if (tile) {
     place(selected, tile.dataset.target, Number(tile.dataset.index));
   }
+}, true);
+
+kitchen.addEventListener('pointerdown', (event) => {
+  suppressClickUntil = 0;
+  const source = event.target.closest('[draggable=true]');
+  if (!running || !source || event.pointerType === 'mouse' || !event.isPrimary || touchDrag) return;
+  touchDrag = {
+    id: event.pointerId,
+    x: event.clientX,
+    y: event.clientY,
+    label: source.textContent,
+    item: {type: source.dataset.type, value: source.dataset.value},
+    ghost: null
+  };
+  // Keep the source in the DOM while a finger is holding it.
+  dragging = true;
+});
+kitchen.addEventListener('pointermove', (event) => {
+  if (touchDrag?.id !== event.pointerId) return;
+  if (!touchDrag.ghost) {
+    if (Math.hypot(event.clientX - touchDrag.x, event.clientY - touchDrag.y) < 8) return;
+    kitchen.setPointerCapture(event.pointerId);
+    const ghost = document.createElement('span');
+    ghost.className = 'drag-ghost';
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.textContent = touchDrag.label;
+    kitchen.append(ghost);
+    touchDrag.ghost = ghost;
+  }
+  touchDrag.ghost.style.transform = `translate(${event.clientX + 12}px, ${event.clientY - 38}px)`;
+});
+function finishTouchDrag(event) {
+  if (touchDrag?.id !== event.pointerId) return;
+  const {ghost, item} = touchDrag;
+  touchDrag = null;
+  dragging = false;
+  if (!ghost) return;
+  ghost.remove();
+  if (event.type !== 'pointerup') return;
+  suppressClickUntil = performance.now() + 250;
+  const tile = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-target]');
+  if (tile) place(item, tile.dataset.target, Number(tile.dataset.index));
+}
+kitchen.addEventListener('pointerup', finishTouchDrag);
+kitchen.addEventListener('pointercancel', finishTouchDrag);
+kitchen.addEventListener('lostpointercapture', (event) => {
+  if (event.target === kitchen) finishTouchDrag(event);
 });
 grid.addEventListener('dragstart', (event) => {
   const source = event.target.closest('[draggable=true]');
-  if (!running || !source) { event.preventDefault(); return; }
+  if (!running || !source || touchDrag) { event.preventDefault(); return; }
   dragging = true;
   event.dataTransfer.setData('text/plain', JSON.stringify({type: source.dataset.type, value: source.dataset.value}));
 });
