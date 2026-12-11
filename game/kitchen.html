@@ -8,6 +8,7 @@
 </style>
 <style>
 .orders .ticket:first-of-type{outline:none}.tile progress{width:90%;max-width:100px}
+html,body{overscroll-behavior-y:none}
 button[draggable=true]{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .drag-ghost{position:fixed;top:0;left:0;z-index:2;pointer-events:none;background:#fff0ca;color:#25251d;border-radius:7px;padding:7px;opacity:.9}
 </style>
@@ -35,7 +36,7 @@ let phase = 0, running = false, served = 0, deadline = 0;
 let pending = [...rounds[0]];
 let board = null, cuts = 0, cutter = 0, nextCut = 0, stock = [];
 let selected = null, dragging = false, message = '';
-let touchDrag = null, suppressClickUntil = 0;
+let touchGesture = null;
 
 function begin(phaseIndex) {
   phase = phaseIndex;
@@ -126,15 +127,14 @@ function place(item, target, index) {
   render();
 }
 
-kitchen.addEventListener('click', (event) => {
-  if (performance.now() < suppressClickUntil && event.detail > 0) {
-    event.preventDefault();
-    event.stopImmediatePropagation();
+function activate(target) {
+  const button = target.closest('button');
+  if (button === start) {
+    begin(phase === 0 && served === rounds[0].length ? 1 : phase);
     return;
   }
   if (!running) return;
-  const button = event.target.closest('button');
-  const tile = event.target.closest('[data-target]');
+  const tile = target.closest('[data-target]');
   if (button?.dataset.action === 'select') {
     selected = {type: button.dataset.type, value: button.dataset.value};
     render();
@@ -144,57 +144,71 @@ kitchen.addEventListener('click', (event) => {
   } else if (tile) {
     place(selected, tile.dataset.target, Number(tile.dataset.index));
   }
-}, true);
+}
+kitchen.addEventListener('click', (event) => activate(event.target));
 
-kitchen.addEventListener('pointerdown', (event) => {
-  suppressClickUntil = 0;
+kitchen.addEventListener('touchstart', (event) => {
+  const target = event.target.closest('button,[data-target]');
+  if (!target) return;
+  // Safari must see cancellation before it claims the gesture for scrolling.
+  event.preventDefault();
+  if (touchGesture) return;
+  const touch = event.changedTouches[0];
   const source = event.target.closest('[draggable=true]');
-  if (!running || !source || event.pointerType === 'mouse' || !event.isPrimary || touchDrag) return;
-  touchDrag = {
-    id: event.pointerId,
-    x: event.clientX,
-    y: event.clientY,
-    label: source.textContent,
-    item: {type: source.dataset.type, value: source.dataset.value},
+  touchGesture = {
+    id: touch.identifier,
+    x: touch.clientX,
+    y: touch.clientY,
+    target,
+    moved: false,
+    label: source?.textContent,
+    item: running && source ? {type: source.dataset.type, value: source.dataset.value} : null,
     ghost: null
   };
-  // Keep the source in the DOM while a finger is holding it.
+  // Keep tapped controls in the DOM until the gesture is resolved.
   dragging = true;
-});
-kitchen.addEventListener('pointermove', (event) => {
-  if (touchDrag?.id !== event.pointerId) return;
-  if (!touchDrag.ghost) {
-    if (Math.hypot(event.clientX - touchDrag.x, event.clientY - touchDrag.y) < 8) return;
-    kitchen.setPointerCapture(event.pointerId);
+}, {passive:false});
+function trackedTouch(event) {
+  return touchGesture && Array.from(event.changedTouches).find((touch) => touch.identifier === touchGesture.id);
+}
+kitchen.addEventListener('touchmove', (event) => {
+  const touch = trackedTouch(event);
+  if (!touch) return;
+  event.preventDefault();
+  if (Math.hypot(touch.clientX - touchGesture.x, touch.clientY - touchGesture.y) >= 8) touchGesture.moved = true;
+  if (!touchGesture.moved || !touchGesture.item) return;
+  if (!touchGesture.ghost) {
     const ghost = document.createElement('span');
     ghost.className = 'drag-ghost';
     ghost.setAttribute('aria-hidden', 'true');
-    ghost.textContent = touchDrag.label;
+    ghost.textContent = touchGesture.label;
     kitchen.append(ghost);
-    touchDrag.ghost = ghost;
+    touchGesture.ghost = ghost;
   }
-  touchDrag.ghost.style.transform = `translate(${event.clientX + 12}px, ${event.clientY - 38}px)`;
-});
+  touchGesture.ghost.style.transform = `translate(${touch.clientX + 12}px, ${touch.clientY - 38}px)`;
+}, {passive:false});
 function finishTouchDrag(event) {
-  if (touchDrag?.id !== event.pointerId) return;
-  const {ghost, item} = touchDrag;
-  touchDrag = null;
+  const touch = trackedTouch(event);
+  if (!touch) return;
+  const {ghost, item, moved, target} = touchGesture;
+  touchGesture = null;
   dragging = false;
-  if (!ghost) return;
-  ghost.remove();
-  if (event.type !== 'pointerup') return;
-  suppressClickUntil = performance.now() + 250;
-  const tile = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-target]');
+  ghost?.remove();
+  if (event.type !== 'touchend') return;
+  event.preventDefault();
+  if (!moved) {
+    activate(target);
+    return;
+  }
+  if (!item) return;
+  const tile = document.elementFromPoint(touch.clientX, touch.clientY)?.closest('[data-target]');
   if (tile) place(item, tile.dataset.target, Number(tile.dataset.index));
 }
-kitchen.addEventListener('pointerup', finishTouchDrag);
-kitchen.addEventListener('pointercancel', finishTouchDrag);
-kitchen.addEventListener('lostpointercapture', (event) => {
-  if (event.target === kitchen) finishTouchDrag(event);
-});
+kitchen.addEventListener('touchend', finishTouchDrag, {passive:false});
+kitchen.addEventListener('touchcancel', finishTouchDrag);
 grid.addEventListener('dragstart', (event) => {
   const source = event.target.closest('[draggable=true]');
-  if (!running || !source || touchDrag) { event.preventDefault(); return; }
+  if (!running || !source || touchGesture) { event.preventDefault(); return; }
   dragging = true;
   event.dataTransfer.setData('text/plain', JSON.stringify({type: source.dataset.type, value: source.dataset.value}));
 });
@@ -214,7 +228,6 @@ kitchen.addEventListener('drop', (event) => {
   try { item = JSON.parse(event.dataTransfer.getData('text/plain')); } catch { return; }
   place(item, tile.dataset.target, Number(tile.dataset.index));
 });
-start.addEventListener('click', () => begin(phase === 0 && served === rounds[0].length ? 1 : phase));
 setInterval(() => {
   if (!running) return;
   const now = performance.now();
