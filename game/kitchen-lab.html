@@ -48,7 +48,12 @@ html{overflow-anchor:none}
 #message{height:3.5em;overflow:auto}
 </style>
 <main>
-<header><h1>3×2 キッチン比較版</h1><span id="score"></span></header>
+<header id="service-top"><h1>厨房比較デモ</h1><span id="score"></span></header>
+<div id="orders" class="orders"></div>
+<div id="grid" class="grid" aria-label="厨房"></div>
+<button type="button" data-target="trash" data-action="place" aria-label="ゴミ箱に廃棄">🗑️ ゴミ箱</button>
+<p id="message" role="status"></p>
+<button id="start" type="button" hidden></button>
 <section id="experiment-controls" aria-labelledby="experiment-heading">
 <h2 id="experiment-heading">厨房の比較モード</h2>
 <div class="entry-buttons" role="group" aria-label="比較パターン">
@@ -58,11 +63,6 @@ html{overflow-anchor:none}
   <button type="button" data-mode="run">3ステージ報酬ラン</button>
 </div>
 </section>
-<div id="orders" class="orders"></div>
-<div id="grid" class="grid" aria-label="厨房"></div>
-<button type="button" data-target="trash" data-action="place" aria-label="ゴミ箱に廃棄">🗑️ ゴミ箱</button>
-<p id="message" role="status"></p>
-<button id="start" type="button" hidden></button>
 <section id="mode-tools" hidden aria-label="選択中のパターン">
   <p id="mode-label"></p>
   <p id="mode-help" class="muted"></p>
@@ -86,6 +86,7 @@ html{overflow-anchor:none}
 const grid = document.querySelector('#grid');
 const kitchen = document.querySelector('main');
 const start = document.querySelector('#start');
+const serviceTop = document.querySelector('#service-top');
 const icons = { tomato: '🍅', lettuce: '🥬', bread: '🍞', ham: '🍖', cheese: '🧀' };
 const names = { tomato: 'トマト', lettuce: 'レタス', bread: 'パン', ham: 'ハム', cheese: 'チーズ', hamSandwich: 'ハムとレタス', cheeseSandwich: 'チーズ' };
 const recipes = {
@@ -179,6 +180,7 @@ function launchStage() {
     : rewards.includes('expand') ? '厨房を拡張して皿Bを追加しました。送り先を営業中に切り替えられます。'
     : 'カッターが高速化しました（3.8秒 → 1.9秒）。';
   render();
+  serviceTop.scrollIntoView({block:'start', behavior:'instant'});
 }
 
 function chooseReward(key) {
