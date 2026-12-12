@@ -51,7 +51,12 @@ html{overflow-anchor:none}
 #prep-shelf{display:grid;flex:1;min-width:0;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
 #prep-shelf button{height:44px;min-width:0;padding:2px;font-size:.85rem;line-height:1.1}
 #prep-shelf button:disabled{opacity:.55}
-.entry-buttons [data-mode=five]{grid-column:1/-1}
+.entry-buttons :is([data-mode=five],[data-mode=rank]){grid-column:1/-1}
+#rank-hud{height:30px;display:flex;align-items:center;gap:7px;white-space:nowrap;font-size:clamp(.69rem,3.3vw,.92rem);font-variant-numeric:tabular-nums}
+#rank-hud span{border-radius:5px;padding:3px 5px;background:#394c43}
+#rank-result{padding:8px;border:1px solid #a49778;border-radius:7px}
+#rank-result ol{padding-left:1.6em}
+#rank-result h2{font-size:1rem;margin:0}
 #five-choices button,#five-result button{min-height:44px}
 main[data-five] .grid{grid-template-rows:76px 190px 142px}
 main[data-five] .slot{height:27px}
@@ -63,6 +68,7 @@ main[data-five] .source-tile .item{width:100%;height:39px}
 </style>
 <main>
 <header id="service-top"><h1>厨房比較デモ</h1><span id="score"></span></header>
+<div id="rank-hud" hidden aria-label="納品ランク"><span id="rank-quota"></span><span id="rank-next"></span></div>
 <div id="orders" class="orders"></div>
 <div id="grid" class="grid" aria-label="厨房"></div>
 <div id="prep-row">
@@ -79,6 +85,7 @@ main[data-five] .source-tile .item{width:100%;height:39px}
   <button type="button" data-mode="reward">報酬1回の比較</button>
   <button type="button" data-mode="run">3ステージ報酬ラン</button>
   <button type="button" data-mode="five">5ステージ報酬ラン</button>
+  <button type="button" data-mode="rank">5ステージ・納品ランク検証</button>
 </div>
   <div id="five-choices" class="mode-row" hidden role="group" aria-label="5ステージランの提示パターン"></div>
 </section>
@@ -88,7 +95,7 @@ main[data-five] .source-tile .item{width:100%;height:39px}
   <div class="mode-row" id="conditions" role="group" aria-label="比較条件"></div>
 </section>
 <div id="reward-options" hidden>
-<p>クリア！報酬を1つ選ぶと次の営業が始まります。</p>
+<p id="reward-heading">クリア！報酬を1つ選ぶと次の営業が始まります。</p>
 <p id="reward-preview"></p>
 <div class="mode-row" id="reward-conditions" role="group" aria-label="次の注文傾向"></div>
 <p id="reward-owned" class="muted"></p>
@@ -100,6 +107,7 @@ main[data-five] .source-tile .item{width:100%;height:39px}
 <div class="mode-row" id="five-rewards"></div>
 </div>
 <p id="run-result" hidden></p>
+<section id="rank-result" hidden aria-label="納品ランクの結果"></section>
 <div class="mode-row" id="five-result" hidden></div>
 <p class="muted">食材・カッターの取っ手をドラッグ、または選んでから置き先をクリック。仕込み済みの食材はゴミ箱へ捨てられます。</p>
 </main>
@@ -161,8 +169,24 @@ const fivePriority = {
   ]
 };
 const fiveNames = {...rewardLabels, board:'まな板強化', shelf:'仕込み棚', feed:'皿への搬送コンベア'};
-let fivePattern = 'aligned', pickingFive = false, shelf = [];
-const five = () => mode === 'five';
+let fivePattern = 'aligned', pickingFive = null, shelf = [];
+const isFiveMode = (key) => key === 'five' || key === 'rank';
+const five = () => isFiveMode(mode);
+const ranked = () => mode === 'rank';
+// B is the original number of orders. A and S are playtest tuning targets.
+const rankTargets = fiveStages.map(({orders}, i) => ({
+  B: orders.length, A: [5,7,8,9,10][i], S: [7,9,10,11,12][i]
+}));
+let rankResult = null, rankHistory = [];
+function deliveryRank(count, index = stage) {
+  const {B,A,S} = rankTargets[index];
+  return count >= S ? 'S' : count >= A ? 'A' : count >= B ? 'B' : 'C';
+}
+function nextRankOrder() {
+  // Repeat this stage's exact opening sequence: no RNG and no dependence on
+  // which of the three visible orders was served first.
+  return queue[(served + pending.length) % queue.length];
+}
 const rewardCount = (key) => rewards.filter(reward => reward === key).length;
 const boardTaps = () => five() ? 3 - rewardCount('board') : 3;
 const shelfCapacity = () => rewardCount('shelf') ? 1 + rewardCount('shelf') : 0;
@@ -170,7 +194,8 @@ const canFeed = () => !five() || rewards.includes('feed');
 const availableRecipes = () => five()
   ? [...new Set(queue)].map(key => recipes[key])
   : [recipes.hamSandwich, recipes.cheeseSandwich];
-const fiveFinished = () => five() && stage === 4 && served === queue.length;
+const fiveFinished = () => five() && stage === 4
+  && (ranked() ? rankHistory.length === fiveStages.length : served === queue.length);
 function offerFiveRewards() {
   const preferred = fivePriority[fivePattern][stage] || [];
   return [...new Set([...preferred, 'board','shelf','speed','expand','feed','deliver'])].filter(key => {
@@ -187,17 +212,17 @@ function fiveRewardOfferLabel(key) {
     board: `まな板強化：${boardTaps()} → ${boardTaps()-1}タップ`,
     speed: 'カッター高速化：3.8 → 1.9秒',
     expand: '厨房拡張：空きマスに皿B',
-    shelf: `仕込み棚：${shelfCapacity()} → ${rewardCount('shelf') ? 3 : 2}枠`,
+    shelf: `${ranked() ? '自動仕込み棚' : '仕込み棚'}：${shelfCapacity()} → ${rewardCount('shelf') ? 3 : 2}枠`,
     feed: '皿への搬送コンベア',
     deliver: `完成皿の自動納品：${rewardCount('deliver')+1}本目`
   };
   return labels[key];
 }
 function fiveRewardOrder() {
-  return rewards.map((key,i) => `${i+1}. ${fiveNames[key]}`).join(' → ') || 'なし';
+  return rewards.map((key,i) => `${i+1}. ${ranked() && key === 'shelf' ? '自動仕込み棚' : fiveNames[key]}`).join(' → ') || 'なし';
 }
-const fivePatternButtons = () => Object.entries(fivePatterns).map(([key,label]) =>
-  `<button type="button" data-five-pattern="${key}">${label}</button>`).join('');
+const fivePatternButtons = (kind) => Object.entries(fivePatterns).map(([key,label]) =>
+  `<button type="button" data-five-mode="${kind}" data-five-pattern="${key}">${label}</button>`).join('');
 const CUTTER_MS = 3800;
 const FAST_CUTTER_MS = 1900;
 const BELT_MS = 650;
@@ -229,8 +254,9 @@ function stageConfig() {
 }
 
 function resetMode(nextMode) {
-  pickingFive = false;
-  if (nextMode === 'five') {
+  pickingFive = null;
+  rankHistory = [];
+  if (isFiveMode(nextMode)) {
     belt = false;
     beltPlate = 0;
     cutterInput = 'lettuce';
@@ -250,7 +276,8 @@ function launchStage() {
   choosingReward = false;
   running = true;
   served = 0;
-  pending = [...queue];
+  pending = ranked() ? queue.slice(0,3) : [...queue];
+  rankResult = null;
   board = selected = null;
   cuts = 0;
   plates = rewards.includes('expand') ? [[], []] : [[]];
@@ -268,7 +295,8 @@ function launchStage() {
   nextCut = performance.now() + cutterMs();
   toaster = null;
   line = mode === 'line' && condition === 'automatic' ? {step:0, next:performance.now()+lineSteps[0].ms, pausedAt:null} : null;
-  message = five() ? `${config.trend}。${stage === 0 ? 'カッターはパン／レタス切替。クリア後に報酬を選べます。' : '取得した報酬が有効です。'}` : mode === 'toast' ? (toastRequired() ? 'カットしたパンはトースターへ。焼いている間にハムなどの仕込みを進められます。' : 'カットしたパンはそのまま皿へ。注文と制限時間は焼き工程ありと同じです。') : mode === 'line' ? (line ? 'チーズの専用ラインが稼働中。ハムレタスの注文が出たら手で補えます。' : '皿と納品は手動です。レタスのカッターはどちらの条件でも使えます。') : mode === 'run' ? (stage === 0 ? '1回目の営業です。クリア後に報酬を選べます。'
+  message = ranked() ? `${config.trend}。B・S到達後も時間いっぱい納品できます。`
+    : five() ? `${config.trend}。${stage === 0 ? 'カッターはパン／レタス切替。クリア後に報酬を選べます。' : '取得した報酬が有効です。'}` : mode === 'toast' ? (toastRequired() ? 'カットしたパンはトースターへ。焼いている間にハムなどの仕込みを進められます。' : 'カットしたパンはそのまま皿へ。注文と制限時間は焼き工程ありと同じです。') : mode === 'line' ? (line ? 'チーズの専用ラインが稼働中。ハムレタスの注文が出たら手で補えます。' : '皿と納品は手動です。レタスのカッターはどちらの条件でも使えます。') : mode === 'run' ? (stage === 0 ? '1回目の営業です。クリア後に報酬を選べます。'
     : '前の営業で選んだ報酬が有効です。') : stage === 0 ? '皿1枚で3件を納品すると、次の営業の報酬を選べます。'
     : rewards.includes('expand') ? '厨房を拡張して皿Bを追加しました。送り先を営業中に切り替えられます。'
     : 'カッターが高速化しました（3.8秒 → 1.9秒）。';
@@ -279,6 +307,7 @@ function launchStage() {
 function chooseReward(key) {
   if (five()) {
     if (!choosingReward || !offerFiveRewards().includes(key)) return;
+    if (ranked()) rankHistory.push(rankResult);
     rewards.push(key);
     stage++;
     launchStage();
@@ -288,6 +317,16 @@ function chooseReward(key) {
   rewards.push(key);
   stage++;
   launchStage();
+}
+
+function finishRankService() {
+  running = false;
+  rankResult = {count:served, rank:deliveryRank(served)};
+  const passed = rankResult.rank !== 'C';
+  choosingReward = passed && stage < fiveStages.length - 1;
+  if (passed && !choosingReward) rankHistory.push(rankResult);
+  message = `終了：${served}皿・${rankResult.rank}ランク。${choosingReward ? '報酬を選んで次の営業へ。'
+    : passed ? '5ステージ完走！' : '同じ注文と報酬で再試行できます。'}`;
 }
 
 function finishService() {
@@ -305,14 +344,17 @@ function renderControls() {
   kitchen.toggleAttribute('data-five', fiveMode);
   const fiveChoices = document.querySelector('#five-choices');
   fiveChoices.hidden = !pickingFive;
-  if (pickingFive && !fiveChoices.childElementCount) fiveChoices.innerHTML = fivePatternButtons();
+  if (pickingFive && fiveChoices.dataset.kind !== pickingFive) {
+    fiveChoices.dataset.kind = pickingFive;
+    fiveChoices.innerHTML = fivePatternButtons(pickingFive);
+  }
   const run = mode === 'run';
   const lineMode = mode === 'line', toastMode = mode === 'toast';
   const finished = run && stage === runStages.length - 1 && served === queue.length;
   document.querySelector('#mode-tools').hidden = mode === null;
-  document.querySelector('#mode-label').textContent = fiveMode ? `5ステージ報酬ラン · 営業 ${stage+1}/5 · ${fivePatterns[fivePattern]}` : toastMode ? 'パンを焼く' : lineMode ? '一系統を自動化' : mode
+  document.querySelector('#mode-label').textContent = fiveMode ? `${ranked() ? '5ステージ・納品ランク検証' : '5ステージ報酬ラン'} · 営業 ${stage+1}/5 · ${fivePatterns[fivePattern]}` : toastMode ? 'パンを焼く' : lineMode ? '一系統を自動化' : mode
     ? `${run ? '3ステージ報酬ラン' : '報酬1回の比較'} · 営業 ${stage+1}/${run ? 3 : 2}` : '';
-  document.querySelector('#mode-help').textContent = fiveMode ? `取得順：${fiveRewardOrder()}` : toastMode ? '同じ5件・60秒。焼き工程ありは、カット済みパンをトースターに入れると2.8秒で焼けます。' : lineMode ? 'チーズの加工から納品まで任せる条件と、手で納品する条件を比べます。どちらも8件・75秒。' : stage === 0
+  document.querySelector('#mode-help').textContent = fiveMode ? `${ranked() ? '得点は1皿＝1点。棚は皿に送れないカット済み食材を自動で受け取ります。' : ''}取得順：${fiveRewardOrder()}` : toastMode ? '同じ5件・60秒。焼き工程ありは、カット済みパンをトースターに入れると2.8秒で焼けます。' : lineMode ? 'チーズの加工から納品まで任せる条件と、手で納品する条件を比べます。どちらも8件・75秒。' : stage === 0
     ? '1回目をクリアしてから、次の注文傾向を見て報酬を選べます。'
     : `${run ? '取得済み' : '注文傾向：'+trendLabels[condition]+'／報酬'}：${rewards.map(key => rewardLabels[key]).join('、')}`;
   document.querySelector('#conditions').innerHTML = lineMode || toastMode
@@ -323,8 +365,12 @@ function renderControls() {
   document.querySelector('#reward-conditions').innerHTML = choosingReward && !run && !fiveMode
     ? Object.entries(trendLabels).map(([key,label]) => `<button type="button" data-condition="${key}" aria-pressed="${condition === key}">${label}</button>`).join('') : '';
   document.querySelector('#reward-options').hidden = !choosingReward;
+  document.querySelector('#reward-heading').textContent = ranked() && rankResult
+    ? `今回：${rankResult.count}皿・${rankResult.rank}ランク。報酬を1つ選んで次の営業へ。`
+    : 'クリア！報酬を1つ選ぶと次の営業が始まります。';
   const next = (fiveMode ? fiveStages : runStages)[stage+1];
   document.querySelector('#reward-preview').textContent = !choosingReward ? ''
+    : ranked() ? `次の営業：${next.trend}（${next.ms/1000}秒・Bは${rankTargets[stage+1].B}皿）`
     : run || fiveMode ? `次の営業：${next.trend}（${next.orders.length}件・${next.ms/1000}秒）`
     : `次の営業：${trendLabels[condition]}（6件・75秒）。どちらの報酬でも注文と時間は同じです。`;
   document.querySelector('#reward-owned').textContent = fiveMode ? `取得済み：${fiveRewardOrder()}` : run
@@ -337,14 +383,30 @@ function renderControls() {
     button.disabled = rewards.includes(button.dataset.reward);
   }
   const result = document.querySelector('#run-result');
-  result.hidden = !finished && !fiveFinished();
+  const completedFive = fiveFinished();
+  result.hidden = !finished && !(completedFive && !ranked());
+  const rankPanel = document.querySelector('#rank-result');
+  rankPanel.hidden = !ranked() || !rankResult;
+  if (ranked() && rankResult) {
+    const total = rankHistory.reduce((sum,entry) => sum + entry.count, 0);
+    const sTotal = rankHistory.filter(entry => entry.rank === 'S').length;
+    rankPanel.innerHTML = completedFive
+      ? `<h2>5ステージ完走</h2><p>合計 ${total}皿 ／ S ${sTotal}回</p>
+        <ol>${rankHistory.map(entry => `<li>${entry.count}皿・${entry.rank}ランク</li>`).join('')}</ol>
+        <p>報酬の取得順：${fiveRewardOrder()}</p>`
+      : `<h2>営業 ${stage+1} の結果</h2><p>${rankResult.count}皿・${rankResult.rank}ランク</p>`;
+  }
   const fiveResult = document.querySelector('#five-result');
-  fiveResult.hidden = !fiveFinished();
-  if (fiveFinished() && !fiveResult.childElementCount) fiveResult.innerHTML = fivePatternButtons();
+  fiveResult.hidden = !completedFive;
+  if (completedFive && fiveResult.dataset.kind !== mode) {
+    fiveResult.dataset.kind = mode;
+    fiveResult.innerHTML = fivePatternButtons(mode);
+  }
   result.textContent = fiveFinished() ? `選んだ順番：${fiveRewardOrder()}` : finished ? `選んだ順番：${rewards.map((key,i) => `${i+1}. ${rewardLabels[key]}`).join(' → ')}` : '';
   for (const button of kitchen.querySelectorAll('[data-mode]')) button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
   start.hidden = mode === null;
-  start.textContent = finished || fiveFinished() ? '同じランを最初から'
+  start.textContent = finished || completedFive ? '同じランを最初から'
+    : ranked() && rankResult?.rank === 'C' ? '同じ営業を再試行'
     : choosingReward ? 'この営業をやり直す' : running ? 'この営業をやり直す' : '同じ条件でもう一度';
 }
 
@@ -354,7 +416,17 @@ function action(label, name, type = '', value = '', extra = '', pressed = null) 
 }
 
 function renderHud(now) {
-  document.querySelector('#score').textContent = `${running ? Math.ceil(Math.max(0, deadline-now)/1000) : '–'}秒　${served}/${orderQueue().length}`;
+  const seconds = running ? Math.ceil(Math.max(0, deadline-now)/1000) : '–';
+  document.querySelector('#score').textContent = ranked()
+    ? `${seconds}秒　${served}皿` : `${seconds}秒　${served}/${orderQueue().length}`;
+  document.querySelector('#rank-hud').hidden = !ranked();
+  if (ranked()) {
+    const {B,A,S} = rankTargets[stage];
+    document.querySelector('#rank-quota').textContent = served < B ? `B：${B}皿` : `B：${B}皿・クリア確定`;
+    document.querySelector('#rank-next').textContent = served >= S ? 'S達成'
+      : served >= A ? `Sまであと${S-served}皿`
+      : served >= B ? `Aまであと${A-served}皿` : `Bまであと${B-served}皿`;
+  }
   const toastProgress = document.querySelector('#toast-progress');
   if (toastProgress && toaster) toastProgress.value = Math.max(0, Math.min(TOAST_MS, TOAST_MS-(toaster.readyAt-now)));
   const lineStatus = document.querySelector('#line-status');
@@ -371,7 +443,7 @@ function renderHud(now) {
   const status = document.querySelector('#cutter-status');
   if (status) status.textContent = !running ? '停止中'
     : beltArrival !== null ? '→ 搬送中'
-    : cutterOutput ? belt ? phase === 2 ? '皿待ち' : '注文待ち' : '取り出し待ち'
+    : cutterOutput ? ranked() && shelf.length && shelf.every(Boolean) ? '棚満杯' : belt ? phase === 2 ? '皿待ち' : '注文待ち' : '取り出し待ち'
     : '加工中';
 }
 
@@ -477,6 +549,11 @@ function consumeIngredient(item) {
 
 function place(item, target, index, automatic = false) {
   if (!running || !item || !target) return;
+  if (ranked() && performance.now() >= deadline) {
+    finishRankService();
+    render();
+    return;
+  }
   if (item.type === 'raw' && target === 'board' && !board && needsCut.has(item.value)) {
     board = item.value;
     cuts = 0;
@@ -554,9 +631,8 @@ function place(item, target, index, automatic = false) {
       else consumeIngredient(item);
       served++;
       message = automatic ? `${names[food]}を自動納品！` : '納品！';
-      if (served === orderQueue().length) {
-        finishService();
-      }
+      if (ranked()) pending.push(nextRankOrder());
+      else if (served === orderQueue().length) finishService();
     }
   } else {
     return;
@@ -568,21 +644,22 @@ function place(item, target, index, automatic = false) {
 function activate(target) {
   const button = target.closest('button');
   if (button === start) {
-    if (fiveFinished()) resetMode('five');
+    if (fiveFinished()) resetMode(mode);
     else if (mode === 'run' && stage === runStages.length - 1 && served === queue.length) resetMode('run');
     else launchStage();
     return;
   }
   if (button?.dataset.mode) {
-    if (button.dataset.mode === 'five') {
-      pickingFive = !pickingFive;
+    if (isFiveMode(button.dataset.mode)) {
+      pickingFive = pickingFive === button.dataset.mode ? null : button.dataset.mode;
       renderControls();
     } else resetMode(button.dataset.mode);
     return;
   }
-  if (button?.dataset.fivePattern && Object.hasOwn(fivePatterns,button.dataset.fivePattern)) {
+  if (button?.dataset.fivePattern && isFiveMode(button.dataset.fiveMode)
+      && Object.hasOwn(fivePatterns,button.dataset.fivePattern)) {
     fivePattern = button.dataset.fivePattern;
-    resetMode('five');
+    resetMode(button.dataset.fiveMode);
     return;
   }
   if (button?.dataset.fiveReward) {
@@ -773,20 +850,25 @@ setInterval(() => {
   if (!running) return;
   const now = performance.now();
   if (now >= deadline) {
-    running = false;
-    message = '時間切れ。もう一度試せます。';
+    if (ranked()) finishRankService();
+    else {
+      running = false;
+      message = '時間切れ。もう一度試せます。';
+    }
     render();
   } else if (phase && now >= nextCut && !cutterOutput && !dragging) {
     cutterOutput = cutterInput;
     render();
-  } else if (belt && cutterOutput && !dragging) {
+  } else if ((belt || (ranked() && shelf.length)) && cutterOutput && !dragging) {
     const plate = plates[beltPlate];
-    const canTransfer = phase === 2
+    const canTransfer = belt && (phase === 2
       ? !(toastRequired() && cutterOutput === 'bread') && !plate.includes(cutterOutput) && availableRecipes().some((ingredients) =>
         ingredients.includes(cutterOutput) && plate.every((food) => ingredients.includes(food)))
-      : visibleOrderIndex(cutterOutput) >= 0;
+      : visibleOrderIndex(cutterOutput) >= 0);
     if (!canTransfer) {
       beltArrival = null;
+      const freeSlot = ranked() ? shelf.indexOf(null) : -1;
+      if (freeSlot >= 0) place({type:'output',value:cutterOutput}, 'shelf', freeSlot, true);
     } else if (beltArrival === null) {
       beltArrival = now + BELT_MS;
     } else if (now >= beltArrival) {
