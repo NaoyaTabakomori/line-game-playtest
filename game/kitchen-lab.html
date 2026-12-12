@@ -51,11 +51,26 @@ html{overflow-anchor:none}
 #prep-shelf{display:grid;flex:1;min-width:0;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
 #prep-shelf button{height:44px;min-width:0;padding:2px;font-size:.85rem;line-height:1.1}
 #prep-shelf button:disabled{opacity:.55}
-.entry-buttons :is([data-mode=five],[data-mode=rank]){grid-column:1/-1}
+.entry-buttons :is([data-mode=five],[data-mode=rank],[data-mode=feel]){grid-column:1/-1}
 #rank-hud{height:30px;display:flex;align-items:center;gap:7px;white-space:nowrap;font-size:clamp(.69rem,3.3vw,.92rem);font-variant-numeric:tabular-nums}
 #rank-hud span{border-radius:5px;padding:3px 5px;background:#394c43}
 #rank-result{padding:8px;border:1px solid #a49778;border-radius:7px}
 #rank-result ol{padding-left:1.6em}
+main{position:relative}
+#feel-effects{position:absolute;inset:0;pointer-events:none;z-index:1}
+.feel-mark{position:absolute;border-radius:10px;border:2px solid currentColor;pointer-events:none;color:#f2cf79}
+.feel-mark.cut{border-width:0 0 3px;border-radius:0;color:#efcc88}
+.feel-mark.fail{border-style:dashed;color:#ffae9c}
+.feel-mark.ready,.feel-mark.clean{color:#9ae5bd}
+.feel-mark.rail{width:8px;height:8px;border:none;background:#9ae5bd;border-radius:50%;box-shadow:0 0 0 2px #244d46}
+.feel-mark.ship{border-width:0 0 3px;color:#fbe29a}
+.feel-mark.rank{border-width:0 0 3px;color:#aff7cc}
+.feel-sliced{display:inline-block;clip-path:polygon(0 0,100% 0,100% 100%,0 100%,0 59%,100% 41%,100% 30%,0 48%);transform:skew(-9deg)}
+#feel-picks{padding-top:6px}
+#feel-picks button,#feel-mute{min-height:44px}
+#feel-strip{display:flex;align-items:center;gap:6px;height:46px;margin:0;font-size:clamp(.71rem,3.2vw,.89rem)}
+#feel-mute{flex:none;min-width:85px}
+#feel-status{min-width:0;flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #rank-result h2{font-size:1rem;margin:0}
 #five-choices button,#five-result button{min-height:44px}
 main[data-five] .grid{grid-template-rows:76px 190px 142px}
@@ -70,6 +85,10 @@ main[data-five] .source-tile .item{width:100%;height:39px}
 <header id="service-top"><h1>厨房比較デモ</h1><span id="score"></span></header>
 <div id="rank-hud" hidden aria-label="納品ランク"><span id="rank-quota"></span><span id="rank-next"></span></div>
 <div id="orders" class="orders"></div>
+<div id="feel-strip" hidden>
+  <span id="feel-status"></span>
+  <button id="feel-mute" type="button" aria-label="消音" aria-pressed="false">音あり</button>
+</div>
 <div id="grid" class="grid" aria-label="厨房"></div>
 <div id="prep-row">
 <button type="button" data-target="trash" data-action="place" aria-label="ゴミ箱に廃棄">🗑️ ゴミ箱</button>
@@ -86,8 +105,13 @@ main[data-five] .source-tile .item{width:100%;height:39px}
   <button type="button" data-mode="run">3ステージ報酬ラン</button>
   <button type="button" data-mode="five">5ステージ報酬ラン</button>
   <button type="button" data-mode="rank">5ステージ・納品ランク検証</button>
+  <button type="button" data-mode="feel" aria-controls="feel-picks" aria-expanded="false">手触りラボ</button>
 </div>
   <div id="five-choices" class="mode-row" hidden role="group" aria-label="5ステージランの提示パターン"></div>
+  <div id="feel-picks" hidden>
+    <p class="muted">全部同じ45秒。皿Aは手で納品、皿Bはカッターのパンを受け取り、完成すると自動納品します。</p>
+    <div id="feel-buttons" class="mode-row" role="group" aria-label="手触りを選ぶ"></div>
+  </div>
 </section>
 <section id="mode-tools" hidden aria-label="選択中のパターン">
   <p id="mode-label"></p>
@@ -109,6 +133,7 @@ main[data-five] .source-tile .item{width:100%;height:39px}
 <p id="run-result" hidden></p>
 <section id="rank-result" hidden aria-label="納品ランクの結果"></section>
 <div class="mode-row" id="five-result" hidden></div>
+<div id="feel-effects" aria-hidden="true"></div>
 <p class="muted">食材・カッターの取っ手をドラッグ、または選んでから置き先をクリック。仕込み済みの食材はゴミ箱へ捨てられます。</p>
 </main>
 <script>
@@ -173,6 +198,176 @@ let fivePattern = 'aligned', pickingFive = null, shelf = [];
 const isFiveMode = (key) => key === 'five' || key === 'rank';
 const five = () => isFiveMode(mode);
 const ranked = () => mode === 'rank';
+const feel = () => mode === 'feel';
+const timed = () => ranked() || feel();
+const feelConfig = {ms:45000, orders:[cheeseOrder,hamOrder,cheeseOrder,cheeseOrder,hamOrder,cheeseOrder,hamOrder,cheeseOrder]};
+const feelNames = {
+  base:'現行相当', a:'A 小気味よい包丁', c:'C 機械が回る厨房', d:'D 納品の爽快感'
+};
+const feelPicks = ['base','a','c','d'];
+// Each event maps to an accent and a sound. This table never drives game logic.
+const feelProfiles = {
+  a: {cut:['cut','tick'], slice:['cut','snap'], plate:['clean'], ready:['clean','soft'], serve:['ship','soft']},
+  c: {ready:['clean'], machine:['rail','motor'], feed:['rail','pass'], arrival:['rail','arrival'],
+    dispatch:['rail','pass'], auto:['ship','arrival'], serve:['ship']},
+  d: {ready:['clean'], serve:['ship','ship'], auto:['ship','ship'],
+    chain:['ship','chain'], rank:['rank','rank']}
+};
+// [oscillator type, start Hz, end Hz, seconds, amplitude]; noise is a short, filtered burst.
+const feelSounds = {
+  tick:['noise',3100,1000,.036,.09], snap:['noise',4200,700,.067,.11],
+  soft:['sine',490,390,.045,.026], motor:['sine',168,252,.089,.047],
+  pass:['triangle',215,352,.043,.038], arrival:['sine',415,518,.075,.047],
+  ship:['triangle',470,650,.087,.074], chain:['triangle',585,880,.115,.078],
+  rank:['triangle',698,1047,.18,.079]
+};
+let feelStyle = 'base', feelPicking = false, feelMuted = false;
+const feelStatus = document.querySelector('#feel-status');
+const feelMute = document.querySelector('#feel-mute');
+const feelEffects = document.querySelector('#feel-effects');
+let feelAudio = null, feelNoise = null, feelVoices = [];
+let lastFeelSound = -Infinity, lastFeelServe = -Infinity, feelChain = 0, feelDropHandled = false;
+function enableFeelAudio() {
+  if (feelMuted || feelStyle === 'base') return;
+  try {
+    const Audio = window.AudioContext || window.webkitAudioContext;
+    if (!Audio) return;
+    feelAudio ||= new Audio();
+    if (feelAudio.state !== 'running') feelAudio.resume().catch(() => {});
+  } catch { /* The visual cues remain usable without Web Audio. */ }
+}
+function stopFeelAudio() {
+  for (const voice of feelVoices) {
+    try { voice.source.stop(); } catch {}
+    voice.gain.disconnect();
+  }
+  feelVoices = [];
+}
+function clearFeelFeedback() {
+  feelEffects.replaceChildren();
+  stopFeelAudio();
+  lastFeelSound = lastFeelServe = -Infinity;
+  feelChain = 0;
+  feelDropHandled = false;
+}
+function playFeelSound(key) {
+  const spec = feelSounds[key];
+  if (!spec || feelMuted || feelAudio?.state !== 'running') return;
+  const ctx = feelAudio;
+  const now = ctx.currentTime;
+  if (now - lastFeelSound < .032 || feelVoices.length >= 3) return;
+  lastFeelSound = now;
+  const [type,from,to,duration,volume] = spec;
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(.0001,now);
+  gain.gain.exponentialRampToValueAtTime(volume,now+.005);
+  gain.gain.exponentialRampToValueAtTime(.0001,now+duration);
+  gain.connect(ctx.destination);
+  let source;
+  if (type === 'noise') {
+    if (!feelNoise) {
+      feelNoise = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * .18), ctx.sampleRate);
+      const data = feelNoise.getChannelData(0);
+      for (let i=0;i<data.length;i++) data[i] = Math.random()*2-1;
+    }
+    source = ctx.createBufferSource();
+    source.buffer = feelNoise;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(from,now);
+    filter.frequency.exponentialRampToValueAtTime(to,now+duration);
+    source.connect(filter).connect(gain);
+  } else {
+    source = ctx.createOscillator();
+    source.type = type;
+    source.frequency.setValueAtTime(from,now);
+    source.frequency.exponentialRampToValueAtTime(to,now+duration);
+    source.connect(gain);
+  }
+  const voice = {source,gain};
+  feelVoices.push(voice);
+  source.onended = () => {
+    feelVoices = feelVoices.filter(item => item !== voice);
+    gain.disconnect();
+  };
+  source.start(now);
+  source.stop(now+duration+.01);
+}
+const feelLabels = {
+  prep:'まな板に置いた',cut:'カット',slice:'カット完了 ✓',plate:'盛り付け ✓',ready:'皿が完成 ✓',
+  machine:'カッター：パンの加工完了',feed:'カッター → 皿B：搬送中',
+  arrival:'皿B：パンが到着',dispatch:'皿B → 納品口：搬送中',
+  serve:'手動納品 +1',auto:'自動納品 +1',fail:'置けませんでした'
+};
+function feelMark(kind, target, rank = false) {
+  if (!target || !kind) return;
+  const root = feelEffects.getBoundingClientRect();
+  const box = target.getBoundingClientRect();
+  const mark = document.createElement('i');
+  mark.className = `feel-mark ${kind}`;
+  const rail = kind === 'rail';
+  Object.assign(mark.style, {
+    left: `${box.left-root.left+(rail ? 3 : 1)}px`,
+    top: `${box.top-root.top+(rail ? box.height-13 : 1)}px`,
+    width: rail ? '8px' : `${Math.max(0,box.width-2)}px`,
+    height: rail ? '8px' : `${Math.max(0,box.height-2)}px`
+  });
+  while (feelEffects.childElementCount >= 5) feelEffects.firstElementChild.remove();
+  feelEffects.append(mark);
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const distance = Math.max(0,box.width-16);
+  const frames = reduced ? [{opacity:1},{opacity:0}]
+    : rail ? [{opacity:1, transform:'translateX(0)'},{opacity:1,offset:.68},{opacity:0,transform:`translateX(${distance}px)`}]
+    : kind === 'cut' ? [{opacity:1,transform:'scaleX(.4)'},{opacity:.92,transform:'scaleX(1)',offset:.48},{opacity:0}]
+    : [{opacity:1},{opacity:.86,offset:.45},{opacity:0}];
+  const ms = reduced ? 140 : rail ? 530 : rank ? 480 : 190;
+  const animation = mark.animate(frames,{duration:ms,easing:'ease-out'});
+  animation.onfinish = () => mark.remove();
+}
+function feelCue(event, selector, detail = '') {
+  if (!feel() || !running || feelStyle === 'base') return;
+  const mapped = event === 'fail' ? ['fail'] : feelProfiles[feelStyle]?.[event];
+  if (!mapped) return;
+  feelStatus.textContent = detail || feelLabels[event] || feelNames[feelStyle];
+  const [accent,sound] = mapped;
+  if (accent) feelMark(accent,kitchen.querySelector(selector),event === 'rank');
+  if (sound) playFeelSound(sound);
+}
+function feelRejected(selector = '#feel-strip', writeMessage = true) {
+  if (!feel() || !running) return;
+  if (writeMessage) {
+    message = 'その場所には置けません。';
+    document.querySelector('#message').textContent = message;
+  }
+  feelCue('fail',selector);
+}
+function feelDelivered(automatic, previousRank) {
+  if (!feel()) return;
+  const now = performance.now();
+  feelChain = now - lastFeelServe <= 2800 ? feelChain+1 : 1;
+  lastFeelServe = now;
+  const rank = deliveryRank(served);
+  if (feelStyle === 'd' && rank !== previousRank) {
+    feelCue('rank','#rank-hud',`${rank}到達 +1皿${feelChain > 1 ? `・連続${feelChain}` : ''}`);
+    feelMark('ship',document.querySelector('#orders'));
+  } else if (feelStyle === 'd' && feelChain > 1) {
+    feelCue('chain','#orders',`連続${feelChain}皿 +1`);
+  } else {
+    feelCue(automatic ? 'auto' : 'serve',feelStyle === 'd' ? '#orders' : '[data-target=serve]');
+  }
+}
+document.querySelector('#feel-buttons').innerHTML = feelPicks.map(key =>
+  `<button type="button" data-feel-style="${key}">${feelNames[key]}</button>`).join('');
+function renderFeelControls() {
+  document.querySelector('#feel-strip').hidden = !feel();
+  document.querySelector('#feel-picks').hidden = !feelPicking;
+  document.querySelector('[data-mode=feel]').setAttribute('aria-expanded',String(feelPicking));
+  feelMute.setAttribute('aria-pressed',String(feelMuted));
+  feelMute.textContent = feelMuted ? '消音中' : feelStyle === 'base' ? '基準は無音' : '音あり';
+  for (const button of kitchen.querySelectorAll('[data-feel-style]')) {
+    button.setAttribute('aria-pressed',String(feel() && button.dataset.feelStyle === feelStyle));
+  }
+}
 // B is the original number of orders. A and S are playtest tuning targets.
 const rankTargets = fiveStages.map(({orders}, i) => ({
   B: orders.length, A: [5,7,8,9,10][i], S: [7,9,10,11,12][i]
@@ -246,6 +441,7 @@ function cutterMs() {
 function orderQueue() { return queue; }
 
 function stageConfig() {
+  if (feel()) return feelConfig;
   if (five()) return fiveStages[stage];
   if (mode === 'run') return runStages[stage];
   if (mode === 'toast') return {orders:toastOrders, ms:60000};
@@ -255,6 +451,7 @@ function stageConfig() {
 
 function resetMode(nextMode) {
   pickingFive = null;
+  feelPicking = nextMode === 'feel';
   rankHistory = [];
   if (isFiveMode(nextMode)) {
     belt = false;
@@ -265,24 +462,30 @@ function resetMode(nextMode) {
   mode = nextMode;
   condition = nextMode === 'line' ? 'automatic' : nextMode === 'toast' ? 'with-toast' : 'grouped';
   stage = 0;
-  rewards = [];
+  rewards = feel() ? ['expand','feed','deliver'] : [];
   launchStage();
 }
 
 function launchStage() {
+  clearFeelFeedback();
   const config = stageConfig();
   queue = config.orders;
   stageMs = config.ms;
   choosingReward = false;
   running = true;
   served = 0;
-  pending = ranked() ? queue.slice(0,3) : [...queue];
+  pending = timed() ? queue.slice(0,3) : [...queue];
   rankResult = null;
   board = selected = null;
   cuts = 0;
   plates = rewards.includes('expand') ? [[], []] : [[]];
   const previousLinks = deliveries;
-  if (!five()) {
+  if (feel()) {
+    beltPlate = 1;
+    cutterInput = 'bread';
+    belt = true;
+    feelStatus.textContent = feelNames[feelStyle];
+  } else if (!five()) {
     beltPlate = 0;
     cutterInput = 'lettuce';
     belt = false;
@@ -290,12 +493,13 @@ function launchStage() {
   cutterOutput = null;
   beltArrival = null;
   shelf = Array(five() ? shelfCapacity() : 0).fill(null);
-  deliveries = plates.map((_,index) => ({connected:five() && !!previousLinks[index]?.connected, arrival:null}));
+  deliveries = plates.map((_,index) => ({connected:feel() ? index === 1 : five() && !!previousLinks[index]?.connected, arrival:null}));
   deadline = performance.now() + stageMs;
   nextCut = performance.now() + cutterMs();
   toaster = null;
   line = mode === 'line' && condition === 'automatic' ? {step:0, next:performance.now()+lineSteps[0].ms, pausedAt:null} : null;
-  message = ranked() ? `${config.trend}。B・S到達後も時間いっぱい納品できます。`
+  message = feel() ? '皿Aは手動。皿Bはパンを受け取り自動納品。最初は皿Bにチーズを先置きできます。'
+    : ranked() ? `${config.trend}。B・S到達後も時間いっぱい納品できます。`
     : five() ? `${config.trend}。${stage === 0 ? 'カッターはパン／レタス切替。クリア後に報酬を選べます。' : '取得した報酬が有効です。'}` : mode === 'toast' ? (toastRequired() ? 'カットしたパンはトースターへ。焼いている間にハムなどの仕込みを進められます。' : 'カットしたパンはそのまま皿へ。注文と制限時間は焼き工程ありと同じです。') : mode === 'line' ? (line ? 'チーズの専用ラインが稼働中。ハムレタスの注文が出たら手で補えます。' : '皿と納品は手動です。レタスのカッターはどちらの条件でも使えます。') : mode === 'run' ? (stage === 0 ? '1回目の営業です。クリア後に報酬を選べます。'
     : '前の営業で選んだ報酬が有効です。') : stage === 0 ? '皿1枚で3件を納品すると、次の営業の報酬を選べます。'
     : rewards.includes('expand') ? '厨房を拡張して皿Bを追加しました。送り先を営業中に切り替えられます。'
@@ -319,7 +523,13 @@ function chooseReward(key) {
   launchStage();
 }
 
-function finishRankService() {
+function finishTimedService() {
+  if (feel()) {
+    clearFeelFeedback();
+    running = false;
+    message = `${feelNames[feelStyle]}：45秒で${served}皿（${deliveryRank(served)}）。同じ営業で別の手触りも試せます。`;
+    return;
+  }
   running = false;
   rankResult = {count:served, rank:deliveryRank(served)};
   const passed = rankResult.rank !== 'C';
@@ -341,7 +551,8 @@ function finishService() {
 
 function renderControls() {
   const fiveMode = five();
-  kitchen.toggleAttribute('data-five', fiveMode);
+  kitchen.toggleAttribute('data-five', fiveMode || feel());
+  renderFeelControls();
   const fiveChoices = document.querySelector('#five-choices');
   fiveChoices.hidden = !pickingFive;
   if (pickingFive && fiveChoices.dataset.kind !== pickingFive) {
@@ -352,9 +563,10 @@ function renderControls() {
   const lineMode = mode === 'line', toastMode = mode === 'toast';
   const finished = run && stage === runStages.length - 1 && served === queue.length;
   document.querySelector('#mode-tools').hidden = mode === null;
-  document.querySelector('#mode-label').textContent = fiveMode ? `${ranked() ? '5ステージ・納品ランク検証' : '5ステージ報酬ラン'} · 営業 ${stage+1}/5 · ${fivePatterns[fivePattern]}` : toastMode ? 'パンを焼く' : lineMode ? '一系統を自動化' : mode
+  document.querySelector('#mode-label').textContent = feel() ? `手触りラボ · ${feelNames[feelStyle]}` : fiveMode ? `${ranked() ? '5ステージ・納品ランク検証' : '5ステージ報酬ラン'} · 営業 ${stage+1}/5 · ${fivePatterns[fivePattern]}` : toastMode ? 'パンを焼く' : lineMode ? '一系統を自動化' : mode
     ? `${run ? '3ステージ報酬ラン' : '報酬1回の比較'} · 営業 ${stage+1}/${run ? 3 : 2}` : '';
-  document.querySelector('#mode-help').textContent = fiveMode ? `${ranked() ? '得点は1皿＝1点。棚は皿に送れないカット済み食材を自動で受け取ります。' : ''}取得順：${fiveRewardOrder()}` : toastMode ? '同じ5件・60秒。焼き工程ありは、カット済みパンをトースターに入れると2.8秒で焼けます。' : lineMode ? 'チーズの加工から納品まで任せる条件と、手で納品する条件を比べます。どちらも8件・75秒。' : stage === 0
+  document.querySelector('#mode-help').textContent = feel() ? '全案で同じ注文列・45秒・まな板3タップ。皿Aは手動、皿Bはカッターから納品口まで接続済み。'
+    : fiveMode ? `${ranked() ? '得点は1皿＝1点。棚は皿に送れないカット済み食材を自動で受け取ります。' : ''}取得順：${fiveRewardOrder()}` : toastMode ? '同じ5件・60秒。焼き工程ありは、カット済みパンをトースターに入れると2.8秒で焼けます。' : lineMode ? 'チーズの加工から納品まで任せる条件と、手で納品する条件を比べます。どちらも8件・75秒。' : stage === 0
     ? '1回目をクリアしてから、次の注文傾向を見て報酬を選べます。'
     : `${run ? '取得済み' : '注文傾向：'+trendLabels[condition]+'／報酬'}：${rewards.map(key => rewardLabels[key]).join('、')}`;
   document.querySelector('#conditions').innerHTML = lineMode || toastMode
@@ -417,10 +629,10 @@ function action(label, name, type = '', value = '', extra = '', pressed = null) 
 
 function renderHud(now) {
   const seconds = running ? Math.ceil(Math.max(0, deadline-now)/1000) : '–';
-  document.querySelector('#score').textContent = ranked()
+  document.querySelector('#score').textContent = timed()
     ? `${seconds}秒　${served}皿` : `${seconds}秒　${served}/${orderQueue().length}`;
-  document.querySelector('#rank-hud').hidden = !ranked();
-  if (ranked()) {
+  document.querySelector('#rank-hud').hidden = !timed();
+  if (timed()) {
     const {B,A,S} = rankTargets[stage];
     document.querySelector('#rank-quota').textContent = served < B ? `B：${B}皿` : `B：${B}皿・クリア確定`;
     document.querySelector('#rank-next').textContent = served >= S ? 'S達成'
@@ -460,16 +672,16 @@ function render() {
       `<span class="ingredient">${icons[ingredient]}${ticketMark(ingredient)}</span>`).join('') ?? icons[food]}</span>`).join('');
   const source = (food) => `<div class="tile source-tile">${action(icons[food], 'select', 'raw', food, 'item')}<small>${names[food]}${needsCut.has(food) ? ' · ✂ 要カット' : ' · そのまま'}</small></div>`;
   const mat = board ? cuts >= boardTaps()
-    ? action(icons[board] + ' ✓', 'select', 'board', board, 'item')
+    ? action((feel() && feelStyle === 'a' ? `<span class="feel-sliced">${icons[board]}</span>` : icons[board]) + ' ✓', 'select', 'board', board, 'item')
     : action(icons[board] + ' 切る', 'cut', '', '', 'item')
     : '<small>ここに食材</small>';
-  const bay = () => `<div class="tile">${slot(`<small>カッター · ↑ ${icons[cutterInput]}</small>`,'caption')}
+  const bay = () => `<div class="tile" id="cutter-tile">${slot(`<small>カッター · ↑ ${icons[cutterInput]}</small>`,'caption')}
     ${slot(`<progress id="cutter-progress" max="${cutterMs()}" aria-label="自動カット進捗"></progress>`,'meter')}
     ${slot('<small id="cutter-status"></small>','caption')}
-    ${slot(action(`入力：${icons[cutterInput]} ⇄ ${icons[cutterInput === 'bread' ? 'lettuce' : 'bread']}`, 'cutter-input'))}
+    ${slot(feel() ? '<small>パン → 皿B</small>' : action(`入力：${icons[cutterInput]} ⇄ ${icons[cutterInput === 'bread' ? 'lettuce' : 'bread']}`, 'cutter-input'))}
     ${slot(cutterOutput ? action(icons[cutterOutput] + ' ✓', 'select', 'output', cutterOutput, 'item') : '')}
-    ${slot(canFeed() ? action(belt ? '→ 接続中' : '→ つなぐ', 'belt', '', '', 'belt', belt) : '')}
-    ${slot(plates.length > 1 && canFeed() ? action(`送り先：皿${plateName(beltPlate)} ⇄`, 'belt-plate') : '')}</div>`;
+    ${slot(!feel() && canFeed() ? action(belt ? '→ 接続中' : '→ つなぐ', 'belt', '', '', 'belt', belt) : '')}
+    ${slot(!feel() && plates.length > 1 && canFeed() ? action(`送り先：皿${plateName(beltPlate)} ⇄`, 'belt-plate') : '')}</div>`;
   const boardTile = `<div class="tile ${selected?.type === 'raw' ? 'target' : ''}" data-target="board">${slot('<small>まな板</small>','caption')}${slot(!board && selected?.type === 'raw' ? action('食材を置く', 'place') : mat,'ingredients')}${slot(board && cuts < boardTaps() ? `<progress value="${cuts}" max="${boardTaps()}" aria-label="カット進捗"></progress>` : '','meter')}</div>`;
   const deliveryLabel = deliveries.some(link => link.connected) ? '← 自動納品口' : '納品口';
   const serveControls = `<small>${deliveryLabel}</small>`;
@@ -478,11 +690,11 @@ function render() {
     const plate = plates[index];
     const ingredients = plate.map((food) => `<span class="ingredient">${icons[food]}${food === 'bread' && toastRequired() ? prepMark('トースト済み','♨✓') : needsCut.has(food) ? prepMark('カット済み','✓') : ''}</span>`).join('');
     const recipe = finishedRecipe(plate);
-    const label = five() ? `提供皿${plateName(index)}${belt && beltPlate === index ? ' ←' : ''}` : plates.length === 1 ? '提供皿' : `提供皿${plateName(index)}${belt && beltPlate === index ? ' ←🥬' : ''}`;
+    const label = feel() ? `皿${plateName(index)} · ${index === 0 ? '手動' : '自動'}` : five() ? `提供皿${plateName(index)}${belt && beltPlate === index ? ' ←' : ''}` : plates.length === 1 ? '提供皿' : `提供皿${plateName(index)}${belt && beltPlate === index ? ' ←🥬' : ''}`;
     return `<div class="tile ${rewards.includes('expand') && index === 1 ? 'expanded-tile' : ''} ${['raw','output','board','toast','shelf'].includes(selected?.type) ? 'target' : ''}" data-target="plate" data-index="${index}">${slot(`<small>${label}</small>`,'caption')}${slot(recipe
       ? action(ingredients + ' ✓', 'select', 'plate', index, 'item')
       : action(ingredients || '🍽️', 'place', '', '', 'item'),'ingredients')}${slot(plate.length && !recipe ? action('皿を空にする', 'clear-plate') : '')}
-      ${slot(rewards.includes('deliver') ? action(deliveries[index].connected ? '→ 納品接続中' : '→ 納品口につなぐ', 'delivery-belt', '', '', 'belt', deliveries[index].connected) : '')}</div>`;
+      ${slot(!feel() && rewards.includes('deliver') ? action(deliveries[index].connected ? '→ 納品接続中' : '→ 納品口につなぐ', 'delivery-belt', '', '', 'belt', deliveries[index].connected) : '')}</div>`;
   };
   const toastTile = `<div class="tile ${!toaster && selected?.value === 'bread' && ['board','output'].includes(selected.type) ? 'target' : ''}" data-target="toaster">
     ${slot('<small>トースター</small>','caption')}${slot(!toaster ? action('パンを入れる','place')
@@ -548,15 +760,21 @@ function consumeIngredient(item) {
 }
 
 function place(item, target, index, automatic = false) {
-  if (!running || !item || !target) return;
-  if (ranked() && performance.now() >= deadline) {
-    finishRankService();
+  if (!running) return;
+  if (!item || !target) {
+    if (item) feelRejected();
+    return;
+  }
+  const destination = index >= 0 && target === 'plate' ? `[data-target=plate][data-index="${index}"]` : `[data-target="${target}"]`;
+  if (timed() && performance.now() >= deadline) {
+    finishTimedService();
     render();
     return;
   }
   if (item.type === 'raw' && target === 'board' && !board && needsCut.has(item.value)) {
     board = item.value;
     cuts = 0;
+    feelCue('prep',destination);
   } else if (target === 'shelf' && five()) {
     if (!['board','output'].includes(item.type) || !ingredientFrom(item) || index >= shelf.length) return;
     if (shelf[index]) message = 'その棚は使用中です。空き枠へ置いてください。';
@@ -593,10 +811,11 @@ function place(item, target, index, automatic = false) {
     const food = ingredientFrom(item);
     if (item.type === 'raw' && needsCut.has(item.value)) {
       message = `${names[item.value]}は ✂ まな板で切ってから皿へ。`;
+      feelRejected(destination,false);
       render();
       return;
     }
-    if (!food) return;
+    if (!food) { feelRejected(destination); return; }
     if (toastRequired() && food === 'bread' && item.type !== 'toast') {
       message = 'この条件では、カットしたパンをトースターで焼いてから皿へ。';
       render();
@@ -604,10 +823,17 @@ function place(item, target, index, automatic = false) {
     }
     if (plate.includes(food) || !sandwichIngredients.has(food)) {
       message = 'その具材は今の皿にのせられません。';
+      feelRejected(destination,false);
     } else {
       plate.push(food);
       consumeIngredient(item);
       const recipe = finishedRecipe(plate);
+      if (feel()) {
+        // Combine simultaneous placement/completion into one primary sound.
+        const profile = feelProfiles[feelStyle];
+        const cue = automatic && profile?.arrival ? 'arrival' : recipe && profile?.ready ? 'ready' : 'plate';
+        feelCue(cue,destination,recipe ? (automatic ? 'パン到着・皿が完成 ✓' : '皿が完成 ✓') : '');
+      }
       message = recipe ? deliveries[index].connected ? visibleOrderIndex(recipe) >= 0 ? '完成！コンベアで納品します。' : '完成。表示中に一致する注文がないため待機。'
         : '完成！皿を納品口へ。' : automatic ? `${names[food]}を皿へ搬送。`
         : availableRecipes().some((ingredients) => plate.every((ingredient) => ingredients.includes(ingredient)))
@@ -621,20 +847,25 @@ function place(item, target, index, automatic = false) {
     const food = phase === 2
       ? item.type === 'plate' && plates[item.value] ? finishedRecipe(plates[item.value]) : null
       : item.type !== 'raw' ? ingredientFrom(item) : null;
-    if (!food) return;
+    if (!food) { feelRejected(destination); return; }
     const orderIndex = visibleOrderIndex(food);
     if (orderIndex < 0) {
       message = `表示中に${names[food]}の注文がありません。`;
+      feelRejected(destination,false);
     } else {
+      if (feel() && feelStyle === 'd') feelMark('ship',document.querySelectorAll('#orders .ticket')[orderIndex]);
       pending.splice(orderIndex, 1);
       if (phase === 2) emptyPlate(item.value);
       else consumeIngredient(item);
+      const previousRank = feel() ? deliveryRank(served) : null;
       served++;
+      feelDelivered(automatic,previousRank);
       message = automatic ? `${names[food]}を自動納品！` : '納品！';
-      if (ranked()) pending.push(nextRankOrder());
+      if (timed()) pending.push(nextRankOrder());
       else if (served === orderQueue().length) finishService();
     }
   } else {
+    feelRejected(destination);
     return;
   }
   if (!automatic || (selected?.type === item.type && String(selected.value) === String(item.value))) selected = null;
@@ -643,6 +874,19 @@ function place(item, target, index, automatic = false) {
 
 function activate(target) {
   const button = target.closest('button');
+  if (button === feelMute) {
+    feelMuted = !feelMuted;
+    if (feelMuted) stopFeelAudio();
+    else enableFeelAudio();
+    renderFeelControls();
+    return;
+  }
+  if (button?.dataset.feelStyle && feelPicks.includes(button.dataset.feelStyle)) {
+    feelStyle = button.dataset.feelStyle;
+    resetMode('feel');
+    enableFeelAudio();
+    return;
+  }
   if (button === start) {
     if (fiveFinished()) resetMode(mode);
     else if (mode === 'run' && stage === runStages.length - 1 && served === queue.length) resetMode('run');
@@ -650,6 +894,11 @@ function activate(target) {
     return;
   }
   if (button?.dataset.mode) {
+    if (button.dataset.mode === 'feel') {
+      feelPicking = !feelPicking;
+      renderFeelControls();
+      return;
+    }
     if (isFiveMode(button.dataset.mode)) {
       pickingFive = pickingFive === button.dataset.mode ? null : button.dataset.mode;
       renderControls();
@@ -704,6 +953,7 @@ function activate(target) {
     render();
   } else if (button?.dataset.action === 'cut' && board && cuts < boardTaps()) {
     cuts++;
+    feelCue(cuts === boardTaps() ? 'slice' : 'cut','[data-target=board]');
     render();
   } else if (button?.dataset.action === 'belt' && canFeed()) {
     belt = !belt;
@@ -799,6 +1049,7 @@ function finishTouchDrag(event) {
   if (!item) return;
   const tile = document.elementFromPoint(touch.clientX, touch.clientY)?.closest('[data-target]');
   if (tile) place(item, tile.dataset.target, Number(tile.dataset.index));
+  else feelRejected();
 }
 kitchen.addEventListener('touchend', finishTouchDrag, {passive:false});
 kitchen.addEventListener('touchcancel', finishTouchDrag);
@@ -806,10 +1057,12 @@ kitchen.addEventListener('dragstart', (event) => {
   const source = event.target.closest('[draggable=true]');
   if (!running || !source || touchGesture) { event.preventDefault(); return; }
   dragging = true;
+  feelDropHandled = false;
   event.dataTransfer.setData('text/plain', JSON.stringify({type: source.dataset.type, value: source.dataset.value}));
 });
 kitchen.addEventListener('dragend', () => {
   dragging = false;
+  if (!feelDropHandled) feelRejected();
   render();
 });
 kitchen.addEventListener('dragover', (event) => {
@@ -820,6 +1073,7 @@ kitchen.addEventListener('drop', (event) => {
   if (!tile) return;
   event.preventDefault();
   dragging = false;
+  feelDropHandled = true;
   let item;
   try { item = JSON.parse(event.dataTransfer.getData('text/plain')); } catch { return; }
   place(item, tile.dataset.target, Number(tile.dataset.index));
@@ -850,7 +1104,7 @@ setInterval(() => {
   if (!running) return;
   const now = performance.now();
   if (now >= deadline) {
-    if (ranked()) finishRankService();
+    if (timed()) finishTimedService();
     else {
       running = false;
       message = '時間切れ。もう一度試せます。';
@@ -858,6 +1112,7 @@ setInterval(() => {
     render();
   } else if (phase && now >= nextCut && !cutterOutput && !dragging) {
     cutterOutput = cutterInput;
+    feelCue('machine','#cutter-tile');
     render();
   } else if ((belt || (ranked() && shelf.length)) && cutterOutput && !dragging) {
     const plate = plates[beltPlate];
@@ -871,6 +1126,7 @@ setInterval(() => {
       if (freeSlot >= 0) place({type:'output',value:cutterOutput}, 'shelf', freeSlot, true);
     } else if (beltArrival === null) {
       beltArrival = now + BELT_MS;
+      feelCue('feed','[data-target=plate][data-index="1"]');
     } else if (now >= beltArrival) {
       place({type:'output', value:cutterOutput}, phase === 2 ? 'plate' : 'serve', beltPlate, true);
     }
@@ -887,7 +1143,10 @@ setInterval(() => {
     if (!link.connected) continue;
     const recipe = finishedRecipe(plates[i]);
     if (!recipe || visibleOrderIndex(recipe) < 0) link.arrival = null;
-    else if (link.arrival === null) link.arrival = now + BELT_MS;
+    else if (link.arrival === null) {
+      link.arrival = now + BELT_MS;
+      feelCue('dispatch','[data-target=serve]');
+    }
     else if (now >= link.arrival) place({type:'plate', value:i}, 'serve', undefined, true);
   }
 }, 100);
