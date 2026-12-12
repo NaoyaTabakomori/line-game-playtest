@@ -46,12 +46,29 @@ html{overflow-anchor:none}
 .slot.caption{height:25px}
 .slot.meter{height:12px}
 #message{height:3.5em;overflow:auto}
+#prep-row{display:flex;align-items:stretch;gap:5px}
+#prep-row>button{flex:none}
+#prep-shelf{display:grid;flex:1;min-width:0;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+#prep-shelf button{height:44px;min-width:0;padding:2px;font-size:.85rem;line-height:1.1}
+#prep-shelf button:disabled{opacity:.55}
+.entry-buttons [data-mode=five]{grid-column:1/-1}
+#five-choices button,#five-result button{min-height:44px}
+main[data-five] .grid{grid-template-rows:76px 190px 142px}
+main[data-five] .slot{height:27px}
+main[data-five] .slot button{height:27px}
+main[data-five] .slot.ingredients,main[data-five] .slot.ingredients button{height:42px}
+main[data-five] .slot.caption{height:18px}
+main[data-five] .slot.meter{height:8px}
+main[data-five] .source-tile .item{width:100%;height:39px}
 </style>
 <main>
 <header id="service-top"><h1>厨房比較デモ</h1><span id="score"></span></header>
 <div id="orders" class="orders"></div>
 <div id="grid" class="grid" aria-label="厨房"></div>
+<div id="prep-row">
 <button type="button" data-target="trash" data-action="place" aria-label="ゴミ箱に廃棄">🗑️ ゴミ箱</button>
+<div id="prep-shelf" hidden role="group" aria-label="仕込み棚"></div>
+</div>
 <p id="message" role="status"></p>
 <button id="start" type="button" hidden></button>
 <section id="experiment-controls" aria-labelledby="experiment-heading">
@@ -61,7 +78,9 @@ html{overflow-anchor:none}
   <button type="button" data-mode="line">一系統を自動化</button>
   <button type="button" data-mode="reward">報酬1回の比較</button>
   <button type="button" data-mode="run">3ステージ報酬ラン</button>
+  <button type="button" data-mode="five">5ステージ報酬ラン</button>
 </div>
+  <div id="five-choices" class="mode-row" hidden role="group" aria-label="5ステージランの提示パターン"></div>
 </section>
 <section id="mode-tools" hidden aria-label="選択中のパターン">
   <p id="mode-label"></p>
@@ -73,13 +92,15 @@ html{overflow-anchor:none}
 <p id="reward-preview"></p>
 <div class="mode-row" id="reward-conditions" role="group" aria-label="次の注文傾向"></div>
 <p id="reward-owned" class="muted"></p>
-<div class="mode-row">
+<div class="mode-row" id="legacy-rewards">
   <button type="button" data-reward="expand">厨房＋1マス・皿＋1枚</button>
   <button type="button" data-reward="speed">カッター高速化</button>
   <button type="button" data-reward="deliver">完成皿の自動納品</button>
 </div>
+<div class="mode-row" id="five-rewards"></div>
 </div>
 <p id="run-result" hidden></p>
+<div class="mode-row" id="five-result" hidden></div>
 <p class="muted">食材・カッターの取っ手をドラッグ、または選んでから置き先をクリック。仕込み済みの食材はゴミ箱へ捨てられます。</p>
 </main>
 <script>
@@ -88,10 +109,11 @@ const kitchen = document.querySelector('main');
 const start = document.querySelector('#start');
 const serviceTop = document.querySelector('#service-top');
 const icons = { tomato: '🍅', lettuce: '🥬', bread: '🍞', ham: '🍖', cheese: '🧀' };
-const names = { tomato: 'トマト', lettuce: 'レタス', bread: 'パン', ham: 'ハム', cheese: 'チーズ', hamSandwich: 'ハムとレタス', cheeseSandwich: 'チーズ' };
+const names = { tomato: 'トマト', lettuce: 'レタス', bread: 'パン', ham: 'ハム', cheese: 'チーズ', hamSandwich: 'ハムとレタス', cheeseSandwich: 'チーズ', cheeseSalad: 'チーズサラダ' };
 const recipes = {
   hamSandwich: ['bread', 'ham', 'lettuce'],
-  cheeseSandwich: ['bread', 'cheese']
+  cheeseSandwich: ['bread', 'cheese'],
+  cheeseSalad: ['lettuce', 'cheese']
 };
 const needsCut = new Set(['tomato', 'lettuce', 'bread', 'ham']);
 const sandwichIngredients = new Set(Object.values(recipes).flat());
@@ -117,6 +139,65 @@ const runStages = [
   {orders:[hamOrder, hamOrder, hamOrder, cheeseOrder, cheeseOrder, cheeseOrder], ms:75000, trend:'ハムレタスが先にまとまり、後半はチーズ'},
   {orders:[hamOrder, cheeseOrder, hamOrder, hamOrder, cheeseOrder, hamOrder], ms:85000, trend:'チーズとハムレタスが混ざり、ハムレタス多め'}
 ];
+const saladOrder = 'cheeseSalad';
+const fiveStages = [
+  [60, '導入：チーズサンド中心', 'CHC'],
+  [65, '一品に集中：チーズサンドが3件続く', 'CCCHC'],
+  [75, '混在：サンド2種とチーズサラダ', 'HSCSHC'],
+  [80, '偏りの変化：サンドのあとにサラダ3件', 'CHCSSSH'],
+  [90, 'まとめ注文：サラダ3件、ハムレタス2件、チーズ3件', 'SSSHHCCC']
+].map(([seconds,trend,sequence]) => ({
+  ms: seconds * 1000, trend, orders: [...sequence].map(key => ({C:cheeseOrder,H:hamOrder,S:saladOrder})[key])
+}));
+const fivePatterns = {aligned:'部品が揃いやすい回', detour:'狙いを外される回'};
+const fivePriority = {
+  aligned: [
+    ['feed','board','shelf'], ['deliver','speed','expand'],
+    ['expand','board','shelf'], ['deliver','speed','shelf']
+  ],
+  detour: [
+    ['shelf','board','speed'], ['feed','expand','shelf'],
+    ['board','shelf','speed'], ['deliver','expand','feed']
+  ]
+};
+const fiveNames = {...rewardLabels, board:'まな板強化', shelf:'仕込み棚', feed:'皿への搬送コンベア'};
+let fivePattern = 'aligned', pickingFive = false, shelf = [];
+const five = () => mode === 'five';
+const rewardCount = (key) => rewards.filter(reward => reward === key).length;
+const boardTaps = () => five() ? 3 - rewardCount('board') : 3;
+const shelfCapacity = () => rewardCount('shelf') ? 1 + rewardCount('shelf') : 0;
+const canFeed = () => !five() || rewards.includes('feed');
+const availableRecipes = () => five()
+  ? [...new Set(queue)].map(key => recipes[key])
+  : [recipes.hamSandwich, recipes.cheeseSandwich];
+const fiveFinished = () => five() && stage === 4 && served === queue.length;
+function offerFiveRewards() {
+  const preferred = fivePriority[fivePattern][stage] || [];
+  return [...new Set([...preferred, 'board','shelf','speed','expand','feed','deliver'])].filter(key => {
+    const count = rewardCount(key);
+    if (key === 'board') return count === 0 || (count === 1 && stage >= 2);
+    if (key === 'shelf') return count < 2;
+    if (key === 'deliver') return (fivePattern !== 'detour' || stage >= 3)
+      && count < (rewards.includes('expand') ? 2 : 1);
+    return count === 0;
+  }).slice(0,3);
+}
+function fiveRewardOfferLabel(key) {
+  const labels = {
+    board: `まな板強化：${boardTaps()} → ${boardTaps()-1}タップ`,
+    speed: 'カッター高速化：3.8 → 1.9秒',
+    expand: '厨房拡張：空きマスに皿B',
+    shelf: `仕込み棚：${shelfCapacity()} → ${rewardCount('shelf') ? 3 : 2}枠`,
+    feed: '皿への搬送コンベア',
+    deliver: `完成皿の自動納品：${rewardCount('deliver')+1}本目`
+  };
+  return labels[key];
+}
+function fiveRewardOrder() {
+  return rewards.map((key,i) => `${i+1}. ${fiveNames[key]}`).join(' → ') || 'なし';
+}
+const fivePatternButtons = () => Object.entries(fivePatterns).map(([key,label]) =>
+  `<button type="button" data-five-pattern="${key}">${label}</button>`).join('');
 const CUTTER_MS = 3800;
 const FAST_CUTTER_MS = 1900;
 const BELT_MS = 650;
@@ -140,6 +221,7 @@ function cutterMs() {
 function orderQueue() { return queue; }
 
 function stageConfig() {
+  if (five()) return fiveStages[stage];
   if (mode === 'run') return runStages[stage];
   if (mode === 'toast') return {orders:toastOrders, ms:60000};
   if (mode === 'line') return {orders:lineOrders, ms:75000};
@@ -147,6 +229,13 @@ function stageConfig() {
 }
 
 function resetMode(nextMode) {
+  pickingFive = false;
+  if (nextMode === 'five') {
+    belt = false;
+    beltPlate = 0;
+    cutterInput = 'lettuce';
+    deliveries = [];
+  }
   mode = nextMode;
   condition = nextMode === 'line' ? 'automatic' : nextMode === 'toast' ? 'with-toast' : 'grouped';
   stage = 0;
@@ -165,17 +254,21 @@ function launchStage() {
   board = selected = null;
   cuts = 0;
   plates = rewards.includes('expand') ? [[], []] : [[]];
-  beltPlate = 0;
+  const previousLinks = deliveries;
+  if (!five()) {
+    beltPlate = 0;
+    cutterInput = 'lettuce';
+    belt = false;
+  }
   cutterOutput = null;
-  cutterInput = 'lettuce';
-  belt = false;
   beltArrival = null;
-  deliveries = plates.map(() => ({connected:false, arrival:null}));
+  shelf = Array(five() ? shelfCapacity() : 0).fill(null);
+  deliveries = plates.map((_,index) => ({connected:five() && !!previousLinks[index]?.connected, arrival:null}));
   deadline = performance.now() + stageMs;
   nextCut = performance.now() + cutterMs();
   toaster = null;
   line = mode === 'line' && condition === 'automatic' ? {step:0, next:performance.now()+lineSteps[0].ms, pausedAt:null} : null;
-  message = mode === 'toast' ? (toastRequired() ? 'カットしたパンはトースターへ。焼いている間にハムなどの仕込みを進められます。' : 'カットしたパンはそのまま皿へ。注文と制限時間は焼き工程ありと同じです。') : mode === 'line' ? (line ? 'チーズの専用ラインが稼働中。ハムレタスの注文が出たら手で補えます。' : '皿と納品は手動です。レタスのカッターはどちらの条件でも使えます。') : mode === 'run' ? (stage === 0 ? '1回目の営業です。クリア後に報酬を選べます。'
+  message = five() ? `${config.trend}。${stage === 0 ? 'カッターはパン／レタス切替。クリア後に報酬を選べます。' : '取得した報酬が有効です。'}` : mode === 'toast' ? (toastRequired() ? 'カットしたパンはトースターへ。焼いている間にハムなどの仕込みを進められます。' : 'カットしたパンはそのまま皿へ。注文と制限時間は焼き工程ありと同じです。') : mode === 'line' ? (line ? 'チーズの専用ラインが稼働中。ハムレタスの注文が出たら手で補えます。' : '皿と納品は手動です。レタスのカッターはどちらの条件でも使えます。') : mode === 'run' ? (stage === 0 ? '1回目の営業です。クリア後に報酬を選べます。'
     : '前の営業で選んだ報酬が有効です。') : stage === 0 ? '皿1枚で3件を納品すると、次の営業の報酬を選べます。'
     : rewards.includes('expand') ? '厨房を拡張して皿Bを追加しました。送り先を営業中に切り替えられます。'
     : 'カッターが高速化しました（3.8秒 → 1.9秒）。';
@@ -184,6 +277,13 @@ function launchStage() {
 }
 
 function chooseReward(key) {
+  if (five()) {
+    if (!choosingReward || !offerFiveRewards().includes(key)) return;
+    rewards.push(key);
+    stage++;
+    launchStage();
+    return;
+  }
   if (!choosingReward || !Object.hasOwn(rewardLabels,key) || rewards.includes(key) || (mode !== 'run' && key === 'deliver')) return;
   rewards.push(key);
   stage++;
@@ -192,21 +292,27 @@ function chooseReward(key) {
 
 function finishService() {
   running = false;
-  choosingReward = (mode === 'reward' && stage === 0) || (mode === 'run' && stage < runStages.length - 1);
+  choosingReward = (five() && stage < 4) || (mode === 'reward' && stage === 0) || (mode === 'run' && stage < runStages.length - 1);
   message = choosingReward ? 'クリア！次の営業の報酬を選んでください。'
+    : five() ? '5ステージ完走！同じ提示でも、別の提示でも遊び直せます。'
     : ['line','toast'].includes(mode) ? 'クリア！同じ注文で、もう一方の条件も試せます。'
     : mode === 'run' ? '3ステージ完走！同じ注文で別の取り方を試せます。'
     : '比較営業をクリアしました。条件をそろえて、もう一方の報酬も試せます。';
 }
 
 function renderControls() {
+  const fiveMode = five();
+  kitchen.toggleAttribute('data-five', fiveMode);
+  const fiveChoices = document.querySelector('#five-choices');
+  fiveChoices.hidden = !pickingFive;
+  if (pickingFive && !fiveChoices.childElementCount) fiveChoices.innerHTML = fivePatternButtons();
   const run = mode === 'run';
   const lineMode = mode === 'line', toastMode = mode === 'toast';
   const finished = run && stage === runStages.length - 1 && served === queue.length;
   document.querySelector('#mode-tools').hidden = mode === null;
-  document.querySelector('#mode-label').textContent = toastMode ? 'パンを焼く' : lineMode ? '一系統を自動化' : mode
+  document.querySelector('#mode-label').textContent = fiveMode ? `5ステージ報酬ラン · 営業 ${stage+1}/5 · ${fivePatterns[fivePattern]}` : toastMode ? 'パンを焼く' : lineMode ? '一系統を自動化' : mode
     ? `${run ? '3ステージ報酬ラン' : '報酬1回の比較'} · 営業 ${stage+1}/${run ? 3 : 2}` : '';
-  document.querySelector('#mode-help').textContent = toastMode ? '同じ5件・60秒。焼き工程ありは、カット済みパンをトースターに入れると2.8秒で焼けます。' : lineMode ? 'チーズの加工から納品まで任せる条件と、手で納品する条件を比べます。どちらも8件・75秒。' : stage === 0
+  document.querySelector('#mode-help').textContent = fiveMode ? `取得順：${fiveRewardOrder()}` : toastMode ? '同じ5件・60秒。焼き工程ありは、カット済みパンをトースターに入れると2.8秒で焼けます。' : lineMode ? 'チーズの加工から納品まで任せる条件と、手で納品する条件を比べます。どちらも8件・75秒。' : stage === 0
     ? '1回目をクリアしてから、次の注文傾向を見て報酬を選べます。'
     : `${run ? '取得済み' : '注文傾向：'+trendLabels[condition]+'／報酬'}：${rewards.map(key => rewardLabels[key]).join('、')}`;
   document.querySelector('#conditions').innerHTML = lineMode || toastMode
@@ -214,25 +320,31 @@ function renderControls() {
       `<button type="button" data-variant="${key}" aria-pressed="${condition === key}">${label}</button>`).join('')
     : mode === 'reward' && stage === 1
     ? ['expand','speed'].map(key => `<button type="button" data-replay-reward="${key}" aria-pressed="${rewards.includes(key)}">同じ注文で${rewardLabels[key]}</button>`).join('') : '';
-  document.querySelector('#reward-conditions').innerHTML = choosingReward && !run
+  document.querySelector('#reward-conditions').innerHTML = choosingReward && !run && !fiveMode
     ? Object.entries(trendLabels).map(([key,label]) => `<button type="button" data-condition="${key}" aria-pressed="${condition === key}">${label}</button>`).join('') : '';
   document.querySelector('#reward-options').hidden = !choosingReward;
-  const next = runStages[stage+1];
+  const next = (fiveMode ? fiveStages : runStages)[stage+1];
   document.querySelector('#reward-preview').textContent = !choosingReward ? ''
-    : run ? `次の営業：${next.trend}（${next.orders.length}件・${next.ms/1000}秒）`
+    : run || fiveMode ? `次の営業：${next.trend}（${next.orders.length}件・${next.ms/1000}秒）`
     : `次の営業：${trendLabels[condition]}（6件・75秒）。どちらの報酬でも注文と時間は同じです。`;
-  document.querySelector('#reward-owned').textContent = run
+  document.querySelector('#reward-owned').textContent = fiveMode ? `取得済み：${fiveRewardOrder()}` : run
     ? `取得済み：${rewards.map(key => rewardLabels[key]).join(' → ') || 'なし'}` : '';
+  document.querySelector('#legacy-rewards').hidden = fiveMode;
+  document.querySelector('#five-rewards').innerHTML = fiveMode && choosingReward
+    ? offerFiveRewards().map(key => `<button type="button" data-five-reward="${key}">${fiveRewardOfferLabel(key)}</button>`).join('') : '';
   for (const button of kitchen.querySelectorAll('[data-reward]')) {
     button.hidden = !run && button.dataset.reward === 'deliver';
     button.disabled = rewards.includes(button.dataset.reward);
   }
   const result = document.querySelector('#run-result');
-  result.hidden = !finished;
-  result.textContent = finished ? `選んだ順番：${rewards.map((key,i) => `${i+1}. ${rewardLabels[key]}`).join(' → ')}` : '';
+  result.hidden = !finished && !fiveFinished();
+  const fiveResult = document.querySelector('#five-result');
+  fiveResult.hidden = !fiveFinished();
+  if (fiveFinished() && !fiveResult.childElementCount) fiveResult.innerHTML = fivePatternButtons();
+  result.textContent = fiveFinished() ? `選んだ順番：${fiveRewardOrder()}` : finished ? `選んだ順番：${rewards.map((key,i) => `${i+1}. ${rewardLabels[key]}`).join(' → ')}` : '';
   for (const button of kitchen.querySelectorAll('[data-mode]')) button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
   start.hidden = mode === null;
-  start.textContent = finished ? '同じランを最初から'
+  start.textContent = finished || fiveFinished() ? '同じランを最初から'
     : choosingReward ? 'この営業をやり直す' : running ? 'この営業をやり直す' : '同じ条件でもう一度';
 }
 
@@ -275,7 +387,7 @@ function render() {
     `<span class="ticket" aria-label="${names[food]}">${recipes[food]?.map((ingredient) =>
       `<span class="ingredient">${icons[ingredient]}${ticketMark(ingredient)}</span>`).join('') ?? icons[food]}</span>`).join('');
   const source = (food) => `<div class="tile source-tile">${action(icons[food], 'select', 'raw', food, 'item')}<small>${names[food]}${needsCut.has(food) ? ' · ✂ 要カット' : ' · そのまま'}</small></div>`;
-  const mat = board ? cuts >= 3
+  const mat = board ? cuts >= boardTaps()
     ? action(icons[board] + ' ✓', 'select', 'board', board, 'item')
     : action(icons[board] + ' 切る', 'cut', '', '', 'item')
     : '<small>ここに食材</small>';
@@ -284,16 +396,18 @@ function render() {
     ${slot('<small id="cutter-status"></small>','caption')}
     ${slot(action(`入力：${icons[cutterInput]} ⇄ ${icons[cutterInput === 'bread' ? 'lettuce' : 'bread']}`, 'cutter-input'))}
     ${slot(cutterOutput ? action(icons[cutterOutput] + ' ✓', 'select', 'output', cutterOutput, 'item') : '')}
-    ${slot(action(belt ? '→ 接続中' : '→ つなぐ', 'belt', '', '', 'belt', belt))}
-    ${slot(plates.length > 1 ? action(`送り先：皿${plateName(beltPlate)} ⇄`, 'belt-plate') : '')}</div>`;
-  const boardTile = `<div class="tile ${selected?.type === 'raw' ? 'target' : ''}" data-target="board">${slot('<small>まな板</small>','caption')}${slot(!board && selected?.type === 'raw' ? action('食材を置く', 'place') : mat,'ingredients')}${slot(board && cuts < 3 ? `<progress value="${cuts}" max="3" aria-label="カット進捗"></progress>` : '','meter')}</div>`;
-  const serveTile = `<div class="tile ${(phase === 2 ? selected?.type === 'plate' : ['output','board'].includes(selected?.type)) ? 'target' : ''}" data-target="serve"><small>${deliveries.some(link => link.connected) ? '← 自動納品口' : '納品口'}</small>${action('納品', 'place')}</div>`;
+    ${slot(canFeed() ? action(belt ? '→ 接続中' : '→ つなぐ', 'belt', '', '', 'belt', belt) : '')}
+    ${slot(plates.length > 1 && canFeed() ? action(`送り先：皿${plateName(beltPlate)} ⇄`, 'belt-plate') : '')}</div>`;
+  const boardTile = `<div class="tile ${selected?.type === 'raw' ? 'target' : ''}" data-target="board">${slot('<small>まな板</small>','caption')}${slot(!board && selected?.type === 'raw' ? action('食材を置く', 'place') : mat,'ingredients')}${slot(board && cuts < boardTaps() ? `<progress value="${cuts}" max="${boardTaps()}" aria-label="カット進捗"></progress>` : '','meter')}</div>`;
+  const deliveryLabel = deliveries.some(link => link.connected) ? '← 自動納品口' : '納品口';
+  const serveControls = `<small>${deliveryLabel}</small>`;
+  const serveTile = `<div class="tile ${(phase === 2 ? selected?.type === 'plate' : ['output','board'].includes(selected?.type)) ? 'target' : ''}" data-target="serve">${five() ? slot(serveControls,'caption') + slot(action('納品', 'place')) : serveControls + action('納品', 'place')}</div>`;
   const plateTile = (index) => {
     const plate = plates[index];
     const ingredients = plate.map((food) => `<span class="ingredient">${icons[food]}${food === 'bread' && toastRequired() ? prepMark('トースト済み','♨✓') : needsCut.has(food) ? prepMark('カット済み','✓') : ''}</span>`).join('');
     const recipe = finishedRecipe(plate);
-    const label = plates.length === 1 ? '提供皿' : `提供皿${plateName(index)}${belt && beltPlate === index ? ' ←🥬' : ''}`;
-    return `<div class="tile ${rewards.includes('expand') && index === 1 ? 'expanded-tile' : ''} ${['raw','output','board','toast'].includes(selected?.type) ? 'target' : ''}" data-target="plate" data-index="${index}">${slot(`<small>${label}</small>`,'caption')}${slot(recipe
+    const label = five() ? `提供皿${plateName(index)}${belt && beltPlate === index ? ' ←' : ''}` : plates.length === 1 ? '提供皿' : `提供皿${plateName(index)}${belt && beltPlate === index ? ' ←🥬' : ''}`;
+    return `<div class="tile ${rewards.includes('expand') && index === 1 ? 'expanded-tile' : ''} ${['raw','output','board','toast','shelf'].includes(selected?.type) ? 'target' : ''}" data-target="plate" data-index="${index}">${slot(`<small>${label}</small>`,'caption')}${slot(recipe
       ? action(ingredients + ' ✓', 'select', 'plate', index, 'item')
       : action(ingredients || '🍽️', 'place', '', '', 'item'),'ingredients')}${slot(plate.length && !recipe ? action('皿を空にする', 'clear-plate') : '')}
       ${slot(rewards.includes('deliver') ? action(deliveries[index].connected ? '→ 納品接続中' : '→ 納品口につなぐ', 'delivery-belt', '', '', 'belt', deliveries[index].connected) : '')}</div>`;
@@ -310,6 +424,16 @@ function render() {
     : mode === 'line' ? '<div class="tile"><small>専用ラインなし</small></div>' : '<div aria-hidden="true"></div>';
   grid.innerHTML = source('bread') + source('lettuce') + source('ham') + source('cheese') + bay() + plateTile(0) + boardTile
     + (plates.length > 1 ? plateTile(1) : auxiliary) + serveTile;
+  const shelfView = document.querySelector('#prep-shelf');
+  shelfView.hidden = !five();
+  if (five()) shelfView.innerHTML = Array.from({length:3}, (_,index) => {
+    const food = shelf[index];
+    const unlocked = index < shelf.length;
+    const holdingPrep = ['board','output'].includes(selected?.type);
+    return `<button type="button" data-target="shelf" data-index="${index}" data-action="${food && !holdingPrep ? 'select' : 'place'}"
+      data-type="shelf" data-value="${index}" aria-label="棚${index+1}：${unlocked ? (food ? names[food] : '空き') : '未解放'}"
+      aria-pressed="${selected?.type === 'shelf' && Number(selected.value) === index}" ${food ? 'draggable="true"' : ''} ${unlocked ? '' : 'disabled'}>${unlocked ? (food ? icons[food]+' ✓' : `棚${index+1}`) : '🔒'}</button>`;
+  }).join('');
   document.querySelector('#message').textContent = message;
   renderHud(performance.now());
   renderControls();
@@ -331,14 +455,15 @@ function visibleOrderIndex(food) {
 }
 
 function finishedRecipe(plate) {
-  return Object.keys(recipes).find((recipe) =>
+  return (five() ? [...new Set(queue)] : [hamOrder, cheeseOrder]).find((recipe) =>
     recipes[recipe].length === plate.length && recipes[recipe].every((food) => plate.includes(food)));
 }
 
 function ingredientFrom(item) {
   if (item.type === 'toast') return toaster?.ready ? 'bread' : null;
   if (item.type === 'output') return cutterOutput === item.value ? cutterOutput : null;
-  if (item.type === 'board') return cuts >= 3 && board === item.value ? board : null;
+  if (item.type === 'shelf') return shelf[Number(item.value)] || null;
+  if (item.type === 'board') return cuts >= boardTaps() && board === item.value ? board : null;
   if (item.type === 'raw' && item.value === 'cheese') return item.value;
   return null;
 }
@@ -347,6 +472,7 @@ function consumeIngredient(item) {
   if (item.type === 'toast') toaster = null;
   if (item.type === 'output') takeCutterOutput();
   if (item.type === 'board') board = null;
+  if (item.type === 'shelf') shelf[Number(item.value)] = null;
 }
 
 function place(item, target, index, automatic = false) {
@@ -354,6 +480,18 @@ function place(item, target, index, automatic = false) {
   if (item.type === 'raw' && target === 'board' && !board && needsCut.has(item.value)) {
     board = item.value;
     cuts = 0;
+  } else if (target === 'shelf' && five()) {
+    if (!['board','output'].includes(item.type) || !ingredientFrom(item) || index >= shelf.length) return;
+    if (shelf[index]) message = 'その棚は使用中です。空き枠へ置いてください。';
+    else {
+      const food = ingredientFrom(item);
+      shelf[index] = food;
+      consumeIngredient(item);
+      message = `${names[food]}を棚に置きました。`;
+    }
+  } else if (target === 'trash' && item.type === 'shelf' && ingredientFrom(item)) {
+    message = `棚の${names[ingredientFrom(item)]}を廃棄しました。`;
+    consumeIngredient(item);
   } else if (target === 'toaster' && toastRequired()) {
     if (toaster || !['board','output'].includes(item.type) || ingredientFrom(item) !== 'bread') {
       message = toaster ? 'トースターは使用中です。' : 'カット済みのパンを入れてください。';
@@ -368,7 +506,7 @@ function place(item, target, index, automatic = false) {
   } else if (target === 'trash' && item.type === 'output' && cutterOutput === item.value) {
     message = `カッターの${names[cutterOutput]}を廃棄しました。`;
     takeCutterOutput();
-  } else if (target === 'trash' && item.type === 'board' && board && cuts >= 3) {
+  } else if (target === 'trash' && item.type === 'board' && board && cuts >= boardTaps()) {
     message = `${names[board]}を1個廃棄しました。`;
     board = null;
     cuts = 0;
@@ -395,7 +533,7 @@ function place(item, target, index, automatic = false) {
       const recipe = finishedRecipe(plate);
       message = recipe ? deliveries[index].connected ? visibleOrderIndex(recipe) >= 0 ? '完成！コンベアで納品します。' : '完成。表示中に一致する注文がないため待機。'
         : '完成！皿を納品口へ。' : automatic ? `${names[food]}を皿へ搬送。`
-        : Object.values(recipes).some((ingredients) => plate.every((ingredient) => ingredients.includes(ingredient)))
+        : availableRecipes().some((ingredients) => plate.every((ingredient) => ingredients.includes(ingredient)))
           ? '' : 'レシピにない組み合わせです。皿を空にしてやり直せます。';
     }
   } else if (phase === 2 && target === 'trash' && item.type === 'plate') {
@@ -430,12 +568,25 @@ function place(item, target, index, automatic = false) {
 function activate(target) {
   const button = target.closest('button');
   if (button === start) {
-    if (mode === 'run' && stage === runStages.length - 1 && served === queue.length) resetMode('run');
+    if (fiveFinished()) resetMode('five');
+    else if (mode === 'run' && stage === runStages.length - 1 && served === queue.length) resetMode('run');
     else launchStage();
     return;
   }
   if (button?.dataset.mode) {
-    resetMode(button.dataset.mode);
+    if (button.dataset.mode === 'five') {
+      pickingFive = !pickingFive;
+      renderControls();
+    } else resetMode(button.dataset.mode);
+    return;
+  }
+  if (button?.dataset.fivePattern && Object.hasOwn(fivePatterns,button.dataset.fivePattern)) {
+    fivePattern = button.dataset.fivePattern;
+    resetMode('five');
+    return;
+  }
+  if (button?.dataset.fiveReward) {
+    chooseReward(button.dataset.fiveReward);
     return;
   }
   if (button?.dataset.reward) {
@@ -474,10 +625,10 @@ function activate(target) {
   if (button?.dataset.action === 'select') {
     selected = {type: button.dataset.type, value: button.dataset.value};
     render();
-  } else if (button?.dataset.action === 'cut' && board && cuts < 3) {
+  } else if (button?.dataset.action === 'cut' && board && cuts < boardTaps()) {
     cuts++;
     render();
-  } else if (button?.dataset.action === 'belt') {
+  } else if (button?.dataset.action === 'belt' && canFeed()) {
     belt = !belt;
     beltArrival = null;
     message = belt ? phase === 2 ? 'コンベア接続。皿に合うカット済み食材を送ります。'
@@ -485,6 +636,11 @@ function activate(target) {
     render();
   } else if (button?.dataset.action === 'delivery-belt' && rewards.includes('deliver')) {
     const link = deliveries[Number(tile.dataset.index)];
+    if (five() && !link.connected && deliveries.filter(entry => entry.connected).length >= rewardCount('deliver')) {
+      message = '接続が上限です。先にもう一方の納品コンベアを外してください。';
+      render();
+      return;
+    }
     link.connected = !link.connected;
     link.arrival = null;
     message = link.connected ? '納品口に接続。表示中に一致する完成品だけを送ります。' : '納品口へのコンベアを外しました。';
@@ -494,10 +650,10 @@ function activate(target) {
     if (!cutterOutput) nextCut = performance.now() + cutterMs();
     message = `入力を${names[cutterInput]}に切り替えました。${cutterOutput ? '完成品を取り出すと次の加工を始めます。' : ''}`;
     render();
-  } else if (button?.dataset.action === 'belt-plate' && plates.length > 1) {
+  } else if (button?.dataset.action === 'belt-plate' && plates.length > 1 && canFeed()) {
     beltPlate = 1 - beltPlate;
     beltArrival = null;
-    message = `レタスの送り先を皿${plateName(beltPlate)}に切り替えました。`;
+    message = `${five() ? "カッター" : "レタス"}の送り先を皿${plateName(beltPlate)}に切り替えました。`;
     render();
   } else if (button?.dataset.action === 'clear-plate' && phase === 2 && tile) {
     emptyPlate(Number(tile.dataset.index));
@@ -512,7 +668,7 @@ kitchen.addEventListener('click', (event) => activate(event.target));
 
 kitchen.addEventListener('touchstart', (event) => {
   const target = event.target.closest('button,[data-target]');
-  if (!target) return;
+  if (!target || target.disabled) return;
   // Safari must see cancellation before it claims the gesture for scrolling.
   event.preventDefault();
   if (touchGesture) return;
@@ -569,13 +725,13 @@ function finishTouchDrag(event) {
 }
 kitchen.addEventListener('touchend', finishTouchDrag, {passive:false});
 kitchen.addEventListener('touchcancel', finishTouchDrag);
-grid.addEventListener('dragstart', (event) => {
+kitchen.addEventListener('dragstart', (event) => {
   const source = event.target.closest('[draggable=true]');
   if (!running || !source || touchGesture) { event.preventDefault(); return; }
   dragging = true;
   event.dataTransfer.setData('text/plain', JSON.stringify({type: source.dataset.type, value: source.dataset.value}));
 });
-grid.addEventListener('dragend', () => {
+kitchen.addEventListener('dragend', () => {
   dragging = false;
   render();
 });
@@ -626,7 +782,7 @@ setInterval(() => {
   } else if (belt && cutterOutput && !dragging) {
     const plate = plates[beltPlate];
     const canTransfer = phase === 2
-      ? !(toastRequired() && cutterOutput === 'bread') && !plate.includes(cutterOutput) && Object.values(recipes).some((ingredients) =>
+      ? !(toastRequired() && cutterOutput === 'bread') && !plate.includes(cutterOutput) && availableRecipes().some((ingredients) =>
         ingredients.includes(cutterOutput) && plate.every((food) => ingredients.includes(food)))
       : visibleOrderIndex(cutterOutput) >= 0;
     if (!canTransfer) {
