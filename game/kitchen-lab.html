@@ -29,6 +29,23 @@ button[draggable=true]{touch-action:none;user-select:none;-webkit-user-select:no
 .mode-row button{min-height:40px}
 .expanded-tile{box-shadow:inset 0 0 0 1px #ecc35b}
 .ingredient{white-space:nowrap}.prep-mark{font-size:.7em;vertical-align:super}.ticket .ingredient+.ingredient{margin-left:4px}
+html{overflow-anchor:none}
+.orders{display:grid;grid-template-columns:2em repeat(3,minmax(0,1fr));height:62px}
+.ticket{display:flex;flex-wrap:wrap;align-content:center;justify-content:center;gap:0 3px;height:56px;overflow:hidden}
+.ticket .ingredient+.ingredient{margin-left:0}
+.grid{grid-template-rows:100px 246px 178px}
+.tile{min-height:0;min-width:0;justify-content:start;overflow:hidden;gap:3px}
+.source-tile{justify-content:center}
+.tile button{max-width:100%;font-size:clamp(.69rem,3.25vw,.92rem);line-height:1.12;padding:4px;overflow-wrap:anywhere}
+.tile .item{font-size:clamp(.96rem,4.4vw,1.38rem)}
+.tile small{max-width:100%;line-height:1.12}
+.slot{width:100%;height:36px;flex:none;display:grid;place-items:center;text-align:center}
+.slot button{height:34px;width:100%}
+.slot.ingredients{height:48px}
+.slot.ingredients button{height:46px}
+.slot.caption{height:25px}
+.slot.meter{height:12px}
+#message{height:3.5em;overflow:auto}
 </style>
 <main>
 <header><h1>3×2 キッチン比較版</h1><span id="score"></span></header>
@@ -41,15 +58,16 @@ button[draggable=true]{touch-action:none;user-select:none;-webkit-user-select:no
   <button type="button" data-mode="run">3ステージ報酬ラン</button>
 </div>
 </section>
+<div id="orders" class="orders"></div>
+<div id="grid" class="grid" aria-label="厨房"></div>
+<button type="button" data-target="trash" data-action="place" aria-label="ゴミ箱に廃棄">🗑️ ゴミ箱</button>
+<p id="message" role="status"></p>
+<button id="start" type="button" hidden></button>
 <section id="mode-tools" hidden aria-label="選択中のパターン">
   <p id="mode-label"></p>
   <p id="mode-help" class="muted"></p>
   <div class="mode-row" id="conditions" role="group" aria-label="比較条件"></div>
 </section>
-<div id="orders" class="orders"></div>
-<div id="grid" class="grid" aria-label="厨房"></div>
-<button type="button" data-target="trash" data-action="place" aria-label="ゴミ箱に廃棄">🗑️ ゴミ箱</button>
-<p id="message" role="status"></p>
 <div id="reward-options" hidden>
 <p>クリア！報酬を1つ選ぶと次の営業が始まります。</p>
 <p id="reward-preview"></p>
@@ -62,7 +80,6 @@ button[draggable=true]{touch-action:none;user-select:none;-webkit-user-select:no
 </div>
 </div>
 <p id="run-result" hidden></p>
-<button id="start" type="button" hidden></button>
 <p class="muted">食材・カッターの取っ手をドラッグ、または選んでから置き先をクリック。仕込み済みの食材はゴミ箱へ捨てられます。</p>
 </main>
 <script>
@@ -250,41 +267,44 @@ function ticketMark(food) {
     : needsCut.has(food) ? prepMark('要カット','✂') : '';
 }
 const plateName = (index) => index === 0 ? 'A' : 'B';
+const slot = (content = '', kind = '') => `<div class="slot ${kind}">${content}</div>`;
 function render() {
-  document.querySelector('#orders').innerHTML = '注文 ' + pending.slice(0, 3).map((food) =>
+  document.querySelector('#orders').innerHTML = '<span>注文</span>' + pending.slice(0, 3).map((food) =>
     `<span class="ticket" aria-label="${names[food]}">${recipes[food]?.map((ingredient) =>
       `<span class="ingredient">${icons[ingredient]}${ticketMark(ingredient)}</span>`).join('') ?? icons[food]}</span>`).join('');
-  const source = (food) => `<div class="tile">${action(icons[food], 'select', 'raw', food, 'item')}<small>${names[food]}${needsCut.has(food) ? ' · ✂ 要カット' : ' · そのまま'}</small></div>`;
+  const source = (food) => `<div class="tile source-tile">${action(icons[food], 'select', 'raw', food, 'item')}<small>${names[food]}${needsCut.has(food) ? ' · ✂ 要カット' : ' · そのまま'}</small></div>`;
   const mat = board ? cuts >= 3
     ? action(icons[board] + ' ✓', 'select', 'board', board, 'item')
-    : action(icons[board] + ' 切る', 'cut') + `<progress value="${cuts}" max="3" aria-label="カット進捗"></progress>`
+    : action(icons[board] + ' 切る', 'cut', '', '', 'item')
     : '<small>ここに食材</small>';
-  const bay = () => `<div class="tile"><small>カッター · ↑ ${icons[cutterInput]} 入力</small><progress id="cutter-progress" max="${cutterMs()}" aria-label="自動カット進捗"></progress><small id="cutter-status"></small>
-    ${action(`入力：${icons[cutterInput]} ⇄ ${icons[cutterInput === 'bread' ? 'lettuce' : 'bread']}`, 'cutter-input')}
-    ${cutterOutput ? action(icons[cutterOutput] + ' ✓', 'select', 'output', cutterOutput, 'item') : ''}
-    ${action(belt ? '→ 接続中' : '→ つなぐ', 'belt', '', '', 'belt', belt)}
-    ${plates.length > 1 ? action(`送り先：皿${plateName(beltPlate)} ⇄`, 'belt-plate') : ''}</div>`;
-  const boardTile = `<div class="tile ${selected?.type === 'raw' ? 'target' : ''}" data-target="board"><small>まな板</small>${mat}${!board && selected?.type === 'raw' ? action('食材を置く', 'place') : ''}</div>`;
+  const bay = () => `<div class="tile">${slot(`<small>カッター · ↑ ${icons[cutterInput]}</small>`,'caption')}
+    ${slot(`<progress id="cutter-progress" max="${cutterMs()}" aria-label="自動カット進捗"></progress>`,'meter')}
+    ${slot('<small id="cutter-status"></small>','caption')}
+    ${slot(action(`入力：${icons[cutterInput]} ⇄ ${icons[cutterInput === 'bread' ? 'lettuce' : 'bread']}`, 'cutter-input'))}
+    ${slot(cutterOutput ? action(icons[cutterOutput] + ' ✓', 'select', 'output', cutterOutput, 'item') : '')}
+    ${slot(action(belt ? '→ 接続中' : '→ つなぐ', 'belt', '', '', 'belt', belt))}
+    ${slot(plates.length > 1 ? action(`送り先：皿${plateName(beltPlate)} ⇄`, 'belt-plate') : '')}</div>`;
+  const boardTile = `<div class="tile ${selected?.type === 'raw' ? 'target' : ''}" data-target="board">${slot('<small>まな板</small>','caption')}${slot(!board && selected?.type === 'raw' ? action('食材を置く', 'place') : mat,'ingredients')}${slot(board && cuts < 3 ? `<progress value="${cuts}" max="3" aria-label="カット進捗"></progress>` : '','meter')}</div>`;
   const serveTile = `<div class="tile ${(phase === 2 ? selected?.type === 'plate' : ['output','board'].includes(selected?.type)) ? 'target' : ''}" data-target="serve"><small>${deliveries.some(link => link.connected) ? '← 自動納品口' : '納品口'}</small>${action('納品', 'place')}</div>`;
   const plateTile = (index) => {
     const plate = plates[index];
     const ingredients = plate.map((food) => `<span class="ingredient">${icons[food]}${food === 'bread' && toastRequired() ? prepMark('トースト済み','♨✓') : needsCut.has(food) ? prepMark('カット済み','✓') : ''}</span>`).join('');
     const recipe = finishedRecipe(plate);
     const label = plates.length === 1 ? '提供皿' : `提供皿${plateName(index)}${belt && beltPlate === index ? ' ←🥬' : ''}`;
-    return `<div class="tile ${rewards.includes('expand') && index === 1 ? 'expanded-tile' : ''} ${['raw','output','board','toast'].includes(selected?.type) ? 'target' : ''}" data-target="plate" data-index="${index}"><small>${rewards.includes('expand') && index === 1 ? '＋拡張マス · ' : ''}${label}</small>${recipe
+    return `<div class="tile ${rewards.includes('expand') && index === 1 ? 'expanded-tile' : ''} ${['raw','output','board','toast'].includes(selected?.type) ? 'target' : ''}" data-target="plate" data-index="${index}">${slot(`<small>${label}</small>`,'caption')}${slot(recipe
       ? action(ingredients + ' ✓', 'select', 'plate', index, 'item')
-      : action(ingredients || '🍽️', 'place', '', '', 'item')}${plate.length && !recipe ? action('皿を空にする', 'clear-plate') : ''}
-      ${rewards.includes('deliver') ? action(deliveries[index].connected ? '→ 納品接続中' : '→ 納品口につなぐ', 'delivery-belt', '', '', 'belt', deliveries[index].connected) : ''}</div>`;
+      : action(ingredients || '🍽️', 'place', '', '', 'item'),'ingredients')}${slot(plate.length && !recipe ? action('皿を空にする', 'clear-plate') : '')}
+      ${slot(rewards.includes('deliver') ? action(deliveries[index].connected ? '→ 納品接続中' : '→ 納品口につなぐ', 'delivery-belt', '', '', 'belt', deliveries[index].connected) : '')}</div>`;
   };
   const toastTile = `<div class="tile ${!toaster && selected?.value === 'bread' && ['board','output'].includes(selected.type) ? 'target' : ''}" data-target="toaster">
-    <small>トースター</small>${!toaster ? action('パンを入れる','place')
+    ${slot('<small>トースター</small>','caption')}${slot(!toaster ? action('パンを入れる','place')
       : toaster.ready ? action('🍞 ♨✓','select','toast','bread','item')
-      : `<small>焼いています</small><progress id="toast-progress" max="${TOAST_MS}" aria-label="トースト進捗"></progress>`}</div>`;
+      : '<small>焼いています</small>','ingredients')}${slot(toaster && !toaster.ready ? `<progress id="toast-progress" max="${TOAST_MS}" aria-label="トースト進捗"></progress>` : '','meter')}</div>`;
   const auxiliary = toastRequired() ? toastTile
     : mode === 'toast' ? '<div class="tile"><small>焼き工程なし</small></div>'
-    : line ? `<div class="tile"><small>チーズ専用ライン</small><small id="line-status"></small>
-    <progress id="line-progress" max="1" aria-label="専用ライン進捗"></progress>
-    ${action(line.pausedAt === null ? '停止' : '再開', 'line-pause')}</div>`
+    : line ? `<div class="tile">${slot('<small>チーズ専用ライン</small>','caption')}${slot('<small id="line-status"></small>','ingredients')}
+    ${slot('<progress id="line-progress" max="1" aria-label="専用ライン進捗"></progress>','meter')}
+    ${slot(action(line.pausedAt === null ? '停止' : '再開', 'line-pause'))}</div>`
     : mode === 'line' ? '<div class="tile"><small>専用ラインなし</small></div>' : '<div aria-hidden="true"></div>';
   grid.innerHTML = source('bread') + source('lettuce') + source('ham') + source('cheese') + bay() + plateTile(0) + boardTile
     + (plates.length > 1 ? plateTile(1) : auxiliary) + serveTile;
